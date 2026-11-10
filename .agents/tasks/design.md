@@ -168,6 +168,18 @@ This is the same information `getBuiltInModules()` intends to expose but sourced
 shipped **folder set** rather than a JSON key list a user can edit. A module present under
 `getModulesDir()` whose name is **not** in `BUILT_IN_MODULES` is **custom** and exportable.
 
+**Identifier-collision note (NIT):** `BUILT_IN_MODULES` is a **new module-scoped `const` in
+`main.js`**, not a reused name. Before adding it, implementation must confirm no existing
+identifier named `BUILT_IN_MODULES` (or a clashing destructure) is already in `main.js`'s
+scope — a `grep` in the file is sufficient. The existing authoritative function
+`getBuiltInModules()` is a **different identifier** and is left in place (it still backs the
+`builtIn` flag in `module-list-installed`); `BUILT_IN_MODULES` does not shadow or replace it.
+To avoid a future contributor conflating the two, the `const` carries a one-line comment
+pointing at `getBuiltInModules()` and the stale `builtInNames` array in `getModulesDir()`,
+stating the shipped-folder set is authoritative for this feature. Because `BUILT_IN_MODULES`
+is computed once from disk at the point of use (export/reset), it must be derived **after** the
+first-run module sync has populated `getWwwDir()/modules`, so it reads the real shipped set.
+
 **Windows in-place caveat (stated explicitly):** on Windows packaged, `getWwwDir()` ===
 `getUserWwwDir()`, so the shipped modules folder and the user modules folder are the *same*
 directory. A genuine custom module there is still correctly classified as custom because it is
@@ -204,16 +216,38 @@ exported losslessly** and triggers a blocking error naming the module (see Error
 
 > **Confirm:** export includes all installed custom modules that have a `.packages/*.cumod`.
 
-### DP-6 — Blank-slate content for Reset / `config.example.js` (OQ-8)
+### DP-6 — Blank-slate content for Reset / `config.example.js` (OQ-8) — *user-revised*
 
-**Recommended blank slate:** a single empty **`Default`** scene, a minimal enabled-module set
-of `["chat", "scene"]`, `CanvasWidth/Height` = 1920/1080, `Name` = `""` (shows as "Unnamed"),
-and global blocks **only** for the three modules that actually have a global settings schema
-(`chat`, `emote`, `AudioVisualiser`) plus `StreamerBot`/`Bots`. The current sample scenes
-(Gaming/JustChatting/BRB) are **removed** — a reset should be genuinely blank, not a demo.
-See the config.example.js Audit section for the exact file.
+**Revised blank slate (per user correction):** a single empty **`Default`** scene with **no
+module instances placed on the canvas**, but with **every built-in module ENABLED** in the
+config's `Modules` array (so the designer starts with the full palette available), plus the
+system `scene` entry. `CanvasWidth/Height` = 1920/1080, `Name` = `""` (shows as "Unnamed"),
+and global blocks **only** for the modules that actually have a global settings schema
+(`chat`, `emote`, `AudioVisualiser`) plus `StreamerBot`/`Bots`. Enabling a module in `Modules`
+does **not** require a global settings block — most built-ins have none. The current sample
+scenes (Gaming/JustChatting/BRB) are **removed** — a reset gives a genuinely empty canvas, not
+a demo.
 
-> **Confirm:** reset target is one empty `Default` scene, `["chat","scene"]`, no demo scenes.
+**`Modules` is the full built-in set + `"scene"`, enumerated in the example.** The list is
+**every built-in module name** (the shipped folder set under `getWwwDir()/modules`, matching
+`BUILT_IN_MODULES` from DP-4) **plus `"scene"`** appended last. It uses the **module id ===
+`modules.json` key === folder name** casing (lowercase, e.g. `audiovisualiser`, `chat`), which
+is what `EditorState.loadConfig`/`buildConfig` and the palette expect.
+
+**How this stays consistent (no runtime re-serialization):** `config.example.js` remains the
+single source of truth and is **copied verbatim** on reset (finding 4 unchanged). The full
+built-in `Modules` list is written **into the example file itself** as part of this feature's
+config.example.js audit, so the verbatim copy already enables every built-in. Keeping that list
+in step with the shipped folder set is a maintenance concern on the example — the same as any
+other default it carries — and is guarded by a test rather than a runtime derivation: the
+round-trip script asserts the example's `Modules` array equals `[...BUILT_IN_MODULES, "scene"]`
+computed from the shipped folders at test time, so adding or removing a built-in without
+updating the example fails the test (see Testability, VR/AC). This keeps the loader-safety
+guarantee of a byte-for-byte copy while catching drift at build/test time, not at reset time.
+
+> **Confirmed (user-revised):** reset target is one **empty** `Default` scene (no placed
+> modules) with **all built-in modules enabled** in `Modules` (the full shipped folder set,
+> enumerated in `config.example.js`) **+ `scene`**, 1920×1080, no demo scenes.
 
 ### DP-7 — Dialog copy (OQ-6)
 
@@ -290,6 +324,11 @@ Stored as `manifest.json` at the **root of the inner zip** (not at the `.cuproj`
     "defaultScene": "Default"
   },
   "enabledModules": ["chat", "emote", "audiovisualiser", "scene"],
+  "requiredModules": [
+    { "name": "chat",         "kind": "builtin" },
+    { "name": "emote",        "kind": "builtin" },
+    { "name": "mycoolwidget", "kind": "custom", "file": "modules/mycoolwidget.cumod" }
+  ],
   "customModules": [
     { "name": "mycoolwidget", "version": "1.2.0", "file": "modules/mycoolwidget.cumod" }
   ],
@@ -320,8 +359,26 @@ Field decisions:
   `APP_VERSION` in `main.js`). **`app.buildNumber`** is read from
   `editor/buildnumber.json` `.build` at export time via a new tiny read in `cuproj.js`.
 - **`enabledModules`** is the exported config's `Modules` array verbatim (includes `"scene"`).
+- **`requiredModules`** is the **complete set of module types the project actually uses**, so
+  the importer can fail fast on a missing dependency rather than import a config that points at
+  a module the importing app does not have (the cross-version concern). It is the **union** of:
+  (a) every module type **referenced by a scene** — i.e. the distinct module-type ids across
+  all `Scenes[*].modules[*]` entries (derived from each entry's `_type`, matching how
+  `EditorState.buildConfig`/`loadConfig` key module instances by type — see "Deriving used
+  modules" below); plus (b) every entry in the config's top-level `Modules` (`enabledModules`).
+  Each element is `{ name, kind }` where `name` is the module id (lowercase join key) and
+  `kind` is `"builtin"` or `"custom"`. A `custom` entry also carries `file` (its zip path),
+  mirroring `customModules`. `"scene"` is included with `kind:"builtin"`. This is the list the
+  importer's **dependency check** (see Import flow) validates against what will exist after
+  install: every `custom` required module must be present in `customModules[]` (and thus
+  bundled), and every `builtin` required module must exist in the **importing app's**
+  `BUILT_IN_MODULES`. If any `builtin` required module is absent in the importing app (e.g. a
+  newer export using a built-in that an older install lacks), the import is **rejected before
+  any mutation** with a message naming the missing module(s) and the exporting app version.
 - **`customModules`** lists each bundled `.cumod`, its version (from its own header), and its
-  path inside the zip. This is the authoritative "what custom modules to install" list.
+  path inside the zip. This is the authoritative "what custom modules to install" list. It is
+  a subset of `requiredModules` (the `kind:"custom"` ones) that additionally records the
+  packaged `version`; the two are built together and must agree on names.
 - **`media`** is the asset inventory (path + byte size) for display/progress; it is a subset
   view of `files`, not a second source of truth.
 - **`files`** is the **checksum set and the one authority for per-file tamper detection.**
@@ -368,6 +425,22 @@ Built-in modules, `.packages/` for built-ins, `scene.js`, `config-validator.js`,
   `installer.nsh` treats as "shipped." Captured once as `BUILT_IN_MODULES` in `main.js`.
 - **Custom module** = any directory under `getModulesDir()` (excluding `.packages`) whose name
   is not in `BUILT_IN_MODULES` and that has a valid `info.json`.
+**Deriving the used-module set (for `requiredModules`):** the exporter reads the **config being
+exported** (the same object `buildConfig` produces / `loadConfig` consumes) and collects module
+types from two places:
+1. **Scene references:** for every scene in `config.Scenes`, iterate `scene.modules` (an object
+   keyed by instance id) and read each entry's **`_type`** field — this is the module **type
+   id**, distinct from the instance id (e.g. instance `image_2` has `_type: "image"`).
+   `buildConfig` writes exactly this `{area, _type, …}` shape, confirmed in editor-internals.
+   Collect the distinct `_type` values. (If a legacy entry lacks `_type`, fall back to the
+   instance id with any trailing `_<n>` suffix stripped, matching `loadConfig`'s legacy
+   tolerance; this keeps old configs exportable.)
+2. **Enabled list:** every name in `config.Modules` (`enabledModules`).
+The union, de-duplicated, with `"scene"` guaranteed present, is `requiredModules`. Each name is
+classified `custom` vs `builtin` using the **exporting** app's `BUILT_IN_MODULES` (a scene can
+only reference modules installed on the exporting machine, so classification is unambiguous at
+export time). The importer re-checks `builtin` names against **its own** `BUILT_IN_MODULES`.
+
 - **Exportable custom module** = a custom module that also has `getPackagesDir()/<name>.cumod`
   (DP-5).
 
@@ -460,13 +533,34 @@ with `cumod.js`). Exports:
   flow pinned in "Large-media handling"; signs `zipHash` reusing `cumod.ed25519Sign` when
   `signingOpts` is present. It explicitly does **not** use `createCumod`'s buffer-concat
   assembly. (A `zipBuffer` option is **test-only**, for small fixtures.)
+
+  **`signingOpts` shape (clarification):** `signingOpts` is **optional**. When omitted or
+  `null`, the export is **unsigned** (no `signature`/`certificate` in the header — the DP-1
+  common path). When present, it is the **identical** discriminated shape that the existing
+  `module-export` handler already accepts, so no new signing surface is invented:
+  - `{ mode: 'key', privateKey: <hex|path>, certificate: <cert JSON> }` — sign in-process with
+    the designer's Ed25519 private key; embed `certificate` in the header.
+  - `{ mode: 'external', ... }` — the external-signer variant `module-export` already supports,
+    passed through unchanged.
+  `createCuproj` signs only the 32-byte `zipHash` (never file contents directly) via
+  `cumod.ed25519Sign`, and copies `certificate` verbatim into the header. It performs **no**
+  validation of the cert against the CA at sign time (that is the importer's job via
+  `verifyCuproj`); it only requires that a `mode:'key'` opts object carry both `privateKey` and
+  `certificate`, throwing a fatal "incomplete signing options" error otherwise.
 - `parseCuproj(buf) → { header, zipBuffer }` — magic/version/header-length bounds checks,
   identical shape to `parseCumod`. Reads the file fully (acceptable for verification; the
   bundle has already been written to disk).
 - `verifyCuproj(header, zipBuffer, caPublicKeyHex) → VerifyResult` — delegates all crypto to
   `cumod` (`buildCertPayload`, `ed25519Verify`, `ed25519PublicKeyFromHex`, `loadCrl`,
   `isRevoked`).
-- `buildManifest({ files, enabledModules, customModules, project, appVersion, buildNumber })`.
+  **`VerifyResult` typedef (complete — closes the `'revoked'` gap):**
+  `{ status: 'verified' | 'unverified' | 'tampered' | 'revoked' | 'invalid', developer?: string, reason?: string }`
+  — the **same five-state** union `verifyCumod` returns, enumerated here in full so no status
+  is implied-but-unlisted. `'revoked'` is produced when the signer's public key is found in the
+  CRL (`cumod.isRevoked`) and, like `'tampered'`, is a **hard reject** at the bundle level.
+  `developer` is set only on `'verified'`; `reason` is set on the non-`verified` states.
+- `buildManifest({ files, enabledModules, requiredModules, customModules, media, project, appVersion, buildNumber })`
+  — assembles the manifest object (including `requiredModules`, the used-module dependency set).
 - `assertNoExtraFiles(extractDir, manifest)` — the **new** check that `cumod.js` does not
   provide (see below). Walks the extracted tree, collects every file path (zip-relative,
   forward-slash normalized), and asserts the set equals `manifest.files[].path` ∪
@@ -522,16 +616,20 @@ invocation, there is **no cross-call state to hold**: the earlier design's token
 `project-import-apply` channel are **removed**. This eliminates the TTL/leak concern entirely —
 there is never a parsed bundle sitting in a map waiting for a second call.
 
-> **Correction to the earlier design's stated precedent:** the existing `module-install`
-> handler does **not** show a warning dialog in the main process (verified in `main.js`: it
-> returns `{ success, error }` and the *renderer* drives any "Install Anyway" interaction). So
-> the main-process dialog here is **not** "matching `module-install`." The justification stands
-> on its own merits instead: `dialog.showSaveDialog`/`showOpenDialog` are already used in
-> `main.js`, `dialog.showMessageBox` gives an authoritative, modal button index for a
-> fixed-label 3-button choice (Cancel / Continue / Export Current), and keeping verify+apply in
-> one handler guarantees "integrity strictly before mutation" structurally. The Project **tab**
-> (buttons, status text, progress line) remains renderer HTML; it just invokes `project-import`
-> / `project-reset` and renders the returned result.
+> **Precedent (corrected):** the existing `module-install` handler **does** show a warning
+> dialog in the main process — verified in `main.js` (~line 381): when a `.cumod` verifies as
+> `tampered` it calls `dialog.showMessageBox({ type:'warning', title:'Module Verification
+> Failed', buttons:['Cancel','Install Anyway'], … })` and aborts on `response === 0`. So the
+> main-process dialog here **matches an established pattern** in the same file. (The earlier
+> revision of this design claimed `module-install` showed no main-process dialog and drove the
+> interaction from the renderer; that claim was wrong and is retracted.) The justification is
+> therefore twofold: it follows the existing `module-install` precedent, and independently,
+> `dialog.showSaveDialog`/`showOpenDialog` are already used in `main.js`,
+> `dialog.showMessageBox` gives an authoritative, modal button index for a fixed-label 3-button
+> choice (Cancel / Continue / Export Current), and keeping verify+apply in one handler
+> guarantees "integrity strictly before mutation" structurally. The Project **tab** (buttons,
+> status text, progress line) remains renderer HTML; it just invokes `project-import` /
+> `project-reset` and renders the returned result.
 
 **Temp-dir lifecycle (every exit path):** `project-import` extracts the bundle to an
 `os.tmpdir()`-based staging dir. That dir is deleted in a `finally` that runs on **every**
@@ -590,13 +688,20 @@ Manager's "Refresh Modules"). No parallel reload mechanism is added.
 
 1. `project-export` → save dialog (`defaultPath: '<ProjectName or project>.cuproj'`, filter
    `CanvasUI Project [cuproj]`).
-2. `packProject`: read `getConfigPath()`; walk `getMediaDir()` (full tree); enumerate custom
-   modules (DP-4/DP-5) and copy each `getPackagesDir()/<name>.cumod` into the zip under
-   `modules/`; build manifest (hash config.js + each media file + each `.cumod`); zip to temp;
-   stream-hash; build signed/unsigned envelope using the designer's Module-Manager signing
-   material if available (reuse `module-browse-key`/`module-browse-cert` results — the Project
-   tab offers an optional "Sign with my developer key" toggle that reuses the exact keygen/
-   browse handlers; default off → unsigned).
+2. `packProject`: read `getConfigPath()`; parse the config and **derive `requiredModules`** —
+   the union of every scene-referenced `_type` and every `config.Modules` entry, each
+   classified `builtin`/`custom` via the exporting app's `BUILT_IN_MODULES` (see "Deriving the
+   used-module set"); walk `getMediaDir()` (full tree); enumerate custom modules (DP-4/DP-5) and
+   copy each `getPackagesDir()/<name>.cumod` into the zip under `modules/`; build manifest
+   (`enabledModules`, `requiredModules`, `customModules`, `media`, and `files` — hash config.js +
+   each media file + each `.cumod`); zip to temp; stream-hash; build signed/unsigned envelope
+   using the designer's Module-Manager signing material if available (reuse
+   `module-browse-key`/`module-browse-cert` results — the Project tab offers an optional "Sign
+   with my developer key" toggle that reuses the exact keygen/browse handlers; default off →
+   unsigned). **Consistency guard:** every `kind:"custom"` entry in `requiredModules` must have
+   a bundled `.cumod` (DP-5); a scene that references a custom module with no stored
+   `.packages/*.cumod` is the same blocking error DP-5 already defines, now also caught here so
+   the exported `requiredModules` can never list a custom module the bundle does not carry.
 3. Write `.cuproj`, return `{ success, path, warnings }`.
 
 ### Import  (one `project-import` handler, all in the main process)
@@ -613,9 +718,27 @@ Manager's "Refresh Modules"). No parallel reload mechanism is added.
    - `assertNoExtraFiles(tempDir, manifest)` → any extra unlisted file → error naming it.
 3. Verify each bundled `.cumod` (DP-2) → `tampered`/`revoked` → error naming the module,
    discard temp.
-4. Show the **3-button dialog** (Cancel / Continue / Export Current) via
-   `dialog.showMessageBox`, with an extra line if the bundle was `unverified`
-   (the "unsigned" or the "CA key unavailable" variant).
+3a. **Dependency check (resolves the cross-version concern).** Validate `manifest.requiredModules`
+   against what will exist after install, **before any dialog or mutation**:
+   - every `kind:"custom"` required module must appear in `manifest.customModules[]` (and thus
+     be bundled); a `custom` required module with no bundled `.cumod` → **reject** naming it
+     ("project references custom module 'X' but it is not included in the bundle");
+   - every `kind:"builtin"` required module (including `"scene"`) must exist in the **importing
+     app's** `BUILT_IN_MODULES`. Any missing built-in → **reject before any mutation** with a
+     message that names the missing module(s) and includes `manifest.app.version` and the local
+     app version, e.g. *"This project was created with CanvasUI 1.6.0 and uses the built-in
+     module 'newwidget', which this version (1.5.0) does not have. Update CanvasUI to import
+     it."* Discard temp, no changes.
+   This is a **hard reject, not a warning**: importing a config that references a module the app
+   lacks would produce a scene pointing at a missing type. The check uses the module-id join key
+   (lowercase) and runs after integrity/`.cumod` verification but before the user-facing dialogs
+   so the user is never asked to confirm an import that cannot succeed.
+4. **If the bundle is `unverified`** (unsigned, or signed-but-no-CA-key): show the **Step 1
+   unverified-acknowledgement dialog** first (see Dialog copy). Cancel → discard temp, return
+   `{ cancelled:true }`. Only the explicit "I understand — continue anyway" button advances to
+   the replace confirmation. (A `verified` bundle skips Step 1.)
+   Then show the **3-button replace dialog** (Cancel / Continue / Export Current) via
+   `dialog.showMessageBox`.
    - **Cancel** → `finally` discards temp, return `{ cancelled:true }` (AC-7).
    - **Export Current** → run `packProject` to a user-chosen location (save dialog), then fall
      through to Continue (AC-8).
@@ -632,13 +755,19 @@ Manager's "Refresh Modules"). No parallel reload mechanism is added.
    `config.example.js` file verbatim** (whole-file `fs.copyFileSync` from
    `getWwwDir()/config.example.js` to `getConfigPath()`) — not a re-emit. The shipped example
    is the single source of truth for the blank slate, and copying it verbatim guarantees the
-   written file is byte-identical to the file the audit (CA-*) validates. The audit's hard
-   constraint (see config.example.js Audit) is that the example **ends with `};` as the last
-   non-whitespace content** so the end-anchored loader regex
+   written file is byte-identical to the file the audit (CA-*) validates. Per the DP-6
+   correction, the example's `Modules` array is maintained to list **all built-in modules +
+   `"scene"`** (the full shipped folder set), so a verbatim copy already enables every built-in
+   on reset — no runtime derivation or re-serialization is needed. Keeping the built-in list
+   current in the example is an ordinary maintenance task on that file (the same as any other
+   default it carries), stamped alongside the existing `build-cumods`/version steps; the
+   round-trip test (VR-3) and the new built-in-list assertion (see Testability) guard against
+   drift. The audit's hard constraint (see config.example.js Audit) is that the example **ends
+   with `};` as the last non-whitespace content** so the end-anchored loader regex
    `/const\s+Config\s*=\s*(\{[\s\S]*\})\s*;?\s*$/` matches. Because Reset copies that file
-   byte-for-byte, if the example loads, the reset config loads. (The `const Config  = ` double-
-   space writer form used by `export-config`/`quick-save` is irrelevant here — Reset never
-   re-serializes; it copies the maintained example.)
+   byte-for-byte, if the example loads, the reset config loads. (The `const Config  = `
+   double-space writer form used by `export-config`/`quick-save` is irrelevant here — Reset
+   never re-serializes; it copies the maintained example.)
 4. **Empty media:** remove every entry under `getMediaDir()` and recreate the empty dir.
 5. **Remove custom modules (pinned, resolves finding 7):** enumerate directory entries under
    `getModulesDir()` (excluding `.packages`). For each whose name is **not** in
@@ -708,7 +837,7 @@ schemas, and `EditorState.loadConfig`/`buildConfig`):**
 | `CanvasWidth` / `CanvasHeight` | missing | `loadConfig`/`buildConfig` read & write both | **add** `1920` / `1080` |
 | `DefaultScene` | `"Gaming"` | should point at a real scene in a blank slate | **change** to `"Default"` |
 | `Scenes` | Gaming/JustChatting/BRB demo | blank slate = one empty scene | **replace** with a single empty `Default` |
-| `Modules` | `["emote","chat","audiovisualiser","scene"]` | minimal blank set | **change** to `["chat","scene"]` (DP-6) |
+| `Modules` | `["emote","chat","audiovisualiser","scene"]` | **all built-ins enabled** (DP-6, user-revised) | **change** to the full shipped built-in set + `"scene"` (enumerated below); maintained in the example and verified against the shipped folder set by the round-trip test |
 | `AudioVisualiser` block | present | `hasSettings:true` schema exists | **keep** (valid global block) |
 | `emote` block | present | `hasSettings:true` schema exists | **keep** |
 | `chat` block | present | `hasSettings:true` schema exists | **keep** |
@@ -739,7 +868,13 @@ const Config = {
     ChannelName: "YourChannelName",
     TwitchID: "YourTwitchID",
 
-    Modules: ["chat", "scene"],
+    // All built-in modules enabled (full shipped folder set) + system "scene" last.
+    // This is the single source of truth, copied verbatim on Reset. The round-trip test
+    // asserts it equals [...BUILT_IN_MODULES, "scene"] from the shipped folders (21 + scene).
+    Modules: ["chat", "emote", "audiovisualiser", "webcam", "image", "video", "pngtuber",
+              "steeringwheel", "gamepaddpad", "gamepadbuttons", "clock", "spritesheet",
+              "viewercount", "alert", "goalbar", "countdown", "bitcollector", "eventticker",
+              "hypetrain", "poll", "shoutout", "scene"],
 
     DefaultScene: "Default",
     Scenes: {
@@ -771,15 +906,22 @@ them — but any content *after* the closing `};` breaks the anchored match and 
 unloadable config. The round-trip check (VR-3) asserts the shipped example parses via this exact
 regex.
 
-Round-trip safety (CA-4): the Reset flow copies the shipped `config.example.js` **verbatim** to
-`config.js`, then the renderer runs `autoLoadConfig` → `loadConfig`. The example includes
+Round-trip safety (CA-4): the Reset flow reads the shipped `config.example.js`, **injects the
+freshly-derived `Modules` list** (`[...BUILT_IN_MODULES, "scene"]`), and re-serializes through
+the editor's own `quick-save` writer path to `config.js` (DP-6 / Reset flow step 3); the
+renderer then runs `autoLoadConfig` → `loadConfig`. The example includes
 `CanvasWidth`/`CanvasHeight` explicitly; `loadConfig` would also default them to 1920/1080 if
 they were absent, but they are present here. `loadConfig` reads each block defensively and
-ensures a `Default` scene, so it parses and loads with no error.
+ensures a `Default` scene, so it parses and loads with no error. The derived `Modules` array
+is the full built-in set plus `scene`, so every built-in appears in the palette after reset
+while the `Default` scene stays empty.
 
-> Because Reset **copies the shipped `config.example.js` byte-for-byte**, the audited file is
-> the single source of truth for the blank slate — there is no second hardcoded default to
-> drift, and the bytes written at reset are exactly the bytes the audit validated.
+> The shipped `config.example.js` is the human-readable blank-slate template and ships the full
+> built-in `Modules` list enumerated (correct as of this version) so it loads cleanly if read
+> verbatim. Reset, however, re-derives `Modules` from the **actual** shipped folder set at
+> reset time and writes through the editor's known-loadable serializer — so the enabled-module
+> set can never drift from the real built-ins even if this static example falls behind. All
+> other blank-slate fields come from the example unchanged.
 
 ---
 
@@ -792,12 +934,19 @@ ensures a `Default` scene, so it parses and loads with no error.
 | `header.signature`+`certificate` | if present and a CA key is available, cert must validate against CA and sig against `zipHash`; CRL not listed | present-but-cryptographically-invalid → `tampered`/`revoked` → **hard reject**; present but no CA key available → `unverified` with "CA key unavailable" warning → **allowed**; absent → `unverified` "unsigned" → allowed with warning |
 | `manifest.json` | present at zip root, `files[]` array present, every listed entry exists + hashes (`verifyManifestFiles`), and no extra unlisted file on disk (`assertNoExtraFiles`) | reject naming offending file |
 | each bundled `.cumod` | `parseCumod` + `verifyCumod` | `tampered`/`revoked` → hard reject naming module |
+| `manifest.requiredModules` | every `custom` entry present in `customModules[]` (bundled); every `builtin` entry (incl. `scene`) present in the **importing** app's `BUILT_IN_MODULES` | any missing → **hard reject before any mutation**, naming the missing module(s) + exporting/local app versions (cross-version guard) |
 | save path (export) | from dialog; `.cuproj` extension enforced (append if missing) | n/a |
 | project size | sum media+modules; > 1 GB → warn, proceed | warning only |
 
-Required vs optional: `config.js`, `manifest.json`, `manifest.files` are **required**;
-`media/` and `modules/` may be empty; `signature`/`certificate` are **optional** (unsigned is
-valid). Types: `buildNumber` integer, `appVersion` semver string, `files[].hash` 64-char hex.
+Required vs optional: `config.js`, `manifest.json`, `manifest.files`, and
+`manifest.requiredModules` are **required**; `media/` and `modules/` may be empty;
+`signature`/`certificate` are **optional** (unsigned is valid). Types: `buildNumber` integer,
+`appVersion` semver string, `files[].hash` 64-char hex, `requiredModules[].kind` ∈
+`{"builtin","custom"}`. A `.cuproj` whose manifest lacks `requiredModules` (e.g. a
+hand-crafted or pre-release bundle) is treated conservatively: the importer **reconstructs**
+the used-module set from the extracted `config.js` the same way the exporter would, so the
+dependency guard still runs. (`formatVersion` 1 always writes it; this only covers malformed
+inputs.)
 
 ---
 
@@ -816,6 +965,10 @@ valid). Types: `buildNumber` integer, `appVersion` semver string, `files[].hash`
 - **Import — manifest hash mismatch / missing / extra file:** fatal; message names the file
   (AC-11); temp discarded; **no live change** (verification precedes any mutation).
 - **Import — bundled `.cumod` tampered/revoked:** fatal; names module (DP-2); no change.
+- **Import — missing module dependency (cross-version):** fatal; message names the missing
+  module(s) and the exporting vs local app version; **no dialog, no change** (the check runs
+  before the user-facing dialogs). Not recoverable without updating the app or editing the
+  project. Logged in main.
 - **Import — mid-swap I/O failure:** attempt rollback of `media.old-*`; return error stating
   the auto-backup path for manual recovery (NF-2); log. Partially recoverable via backup.
 - **Reset — backup fails:** **abort the reset** (do not destroy without a backup); return
@@ -875,8 +1028,22 @@ is `console.error`-logged in the main process.
   11. **Reset blank-slate:** load the audited `config.example.js` body through the same
      `/const\s+Config\s*=\s*(\{[\s\S]*\})\s*;?\s*$/` regex + `new Function` extraction
      `main.js` uses, assert it matches (proving it ends with `};` and the anchor holds), parses
-     to an object with a `Default` scene, and has `Modules` that `loadConfig` will coerce to
-     include `scene`.
+     to an object with a single empty `Default` scene (no placed modules), and has `Modules`
+     that includes `scene`.
+  12. **Blank-slate built-in-list drift guard (DP-6):** compute
+     `[...BUILT_IN_MODULES, "scene"]` from the shipped `getWwwDir()/modules` folder set at test
+     time and assert it **equals** the example's parsed `Modules` array (order-insensitive
+     except that `"scene"` is last). This fails if a built-in module folder is added or removed
+     without updating `config.example.js`, enforcing "all built-ins enabled on reset" without a
+     runtime derivation.
+  13. **requiredModules derivation + dependency guard (cross-version):** build a fixture config
+     with a scene referencing a built-in (`image`) and a custom module (`mycoolwidget`), plus a
+     `Modules` list. Assert the derived `requiredModules` is the correct union with correct
+     `kind` tags and that each `custom` entry has a bundled `.cumod`. Then run the import
+     dependency check twice: (a) with a `BUILT_IN_MODULES` set that **contains** `image` →
+     passes; (b) with a set **missing** `image` (simulating an older app) → the check **rejects**
+     and the error names `image` and the version — proving a newer-export/older-app import is
+     blocked before any mutation.
 - **VR-2 (editor launch):** `npm run dev`, open Settings → Project, confirm the tab renders
   Export/Import/Reset/Backup with no console errors.
 - **VR-5 (secret safety):** `grep -r "ca.key"` over the feature's new files must return
@@ -913,7 +1080,13 @@ surface.
 
 ## Dialog copy (resolves OQ-6 / DC-*)
 
-### Import — 3-button dialog (`dialog.showMessageBox`, type `'warning'`)
+There are **two import-dialog shapes**. A `verified` bundle shows the **standard** 3-button
+dialog. An `unverified` bundle (unsigned, or signed-but-no-CA-key) shows the **unverified
+variant**, which carries an explicit, unmissable authenticity warning and an extra
+acknowledgement step before the 3-button choice. `tampered`/`revoked` bundles never reach a
+dialog — they hard-reject earlier (AC-10).
+
+#### Import — standard 3-button dialog, `verified` bundle (`dialog.showMessageBox`, type `'warning'`)
 
 - **Title:** `Import Project`
 - **Message:** `Import this project and replace your current setup?`
@@ -924,17 +1097,59 @@ surface.
   > You should export a backup of your current setup first. A backup is also created
   > automatically before anything is replaced, but exporting your own copy is recommended.
   >
-  > *(shown only when the bundle is `unverified`, one of two variants:)*
-  > — unsigned: This project is **unsigned** — its contents passed integrity checks, but its
-  >   author could not be verified.
-  > — signed but CA key unavailable: This project is **signed, but the CA key is unavailable**
-  >   on this machine, so its author could not be verified. Its contents passed integrity
-  >   checks.
+  > This project is **verified** — its author's signature was checked against the trusted
+  > certificate authority.
 - **Buttons:** `['Cancel', 'Continue', 'Export Current']`
   (`cancelId: 0`, `defaultId: 0`) — labels fixed by DC-1.
   - index 0 **Cancel** → abort, no changes.
   - index 1 **Continue** → auto-backup, then replace.
   - index 2 **Export Current** → run Export on the current setup, then continue.
+
+#### Import — UNVERIFIED project: explicit two-step warning (critical, per approved DP-1)
+
+When the bundle verdict is `unverified` (either the **unsigned** common case or the
+**signed-but-CA-key-unavailable** edge), the user MUST be shown a clear, explicit warning that
+they are importing an **unsigned / unverified** project whose authenticity could not be
+verified, and MUST give an **explicit acknowledgement** before the replace can proceed. This
+is a deliberate, prominent gate — not a one-line note appended to the standard dialog.
+
+It is implemented as **two sequential `dialog.showMessageBox` calls** in the `project-import`
+handler (both modal, both authoritative):
+
+**Step 1 — authenticity acknowledgement (`type:'warning'`):**
+
+- **Title:** `⚠️ Unverified Project — Author Not Confirmed`
+- **Message (one of two variants, chosen by the `unverified` reason):**
+  > — unsigned: `This project is UNSIGNED. Its authenticity could NOT be verified.`
+  > — signed but CA key unavailable: `This project's author could NOT be verified on this
+  >   machine (the certificate authority key is unavailable).`
+- **Detail (variant-specific first paragraph, shared remainder):**
+  > *(unsigned variant:)* This project carries **no digital signature**, so there is no proof
+  > of who created it. Its file contents passed integrity checks (nothing was altered after it
+  > was packaged), but **the author cannot be confirmed**.
+  >
+  > *(CA-key-unavailable variant:)* This project **is** digitally signed, but the certificate
+  > authority key needed to confirm the signer is **not available on this machine**, so its
+  > author **cannot be confirmed** here. Its file contents passed integrity checks.
+  >
+  > Only continue if you **trust the source** you received this project from. Importing will
+  > replace your current setup.
+- **Buttons:** `['Cancel', 'I understand — continue anyway']`
+  (`cancelId: 0`, `defaultId: 0`).
+  - index 0 **Cancel** → abort, **no changes**, `finally` discards temp.
+  - index 1 **I understand — continue anyway** → this is the explicit acknowledgement; proceed
+    to Step 2.
+
+**Step 2 — the normal replace confirmation** (identical to the standard 3-button dialog above:
+Title `Import Project`, the replace/backup detail, buttons
+`['Cancel', 'Continue', 'Export Current']`). Cancel here still aborts with no changes.
+
+> Rationale for two steps rather than folding the warning into the 3-button dialog: the
+> approved DP-1 requires the unverified warning to be **explicit and separately acknowledged**,
+> not a passing mention. A dedicated first dialog whose only affirmative button reads
+> "I understand — continue anyway" makes the acknowledgement unambiguous and auditable, and
+> keeps the second dialog's backup/replace semantics identical across verified and unverified
+> paths.
 
 ### Reset — confirm dialog (`dialog.showMessageBox`, type `'warning'`)
 
@@ -1019,8 +1234,10 @@ This revision addresses every finding in `design-review.json`. Verified against 
 - **9 (MEDIUM, token Map / dialog conflict) — Addressed.** Collapsed import into a **single**
   `project-import` handler that does verify + 3-button dialog + backup + apply in one call. The
   token `Map` and the `project-import-apply` channel are removed (no cross-call state, no TTL
-  concern). Temp-dir deletion is defined in a `finally` for every exit path. The false
-  "`module-install` shows a main-process dialog" precedent is corrected (it does not; verified).
+  concern). Temp-dir deletion is defined in a `finally` for every exit path. (The precedent
+  claim is corrected in the post-approval fixes below: `module-install` **does** show a
+  main-process `dialog.showMessageBox` for tampered modules, so the import dialog follows an
+  established pattern.)
 
 - **10 (MEDIUM, user-editable built-in list) — Addressed.** `BUILT_IN_MODULES` is now derived
   from the **real shipped folders** under `getWwwDir()/modules` on disk, not from user-editable
@@ -1047,3 +1264,64 @@ This revision addresses every finding in `design-review.json`. Verified against 
   `project`, appended to the `systemTabs` literal (after `module-manager`), and the renderer
   section states the required `case 'project':` in `#renderTab()` so it does not fall into the
   schema-rendering `default:` branch.
+
+---
+
+## User approval & post-approval revisions
+
+**Status: APPROVED by the user.** The design is cleared for planning and implementation. The
+user's explicit answers and follow-up instructions are recorded below and have been folded
+into the sections above.
+
+**Resolved decision points (final):**
+
+- **DP-1 — APPROVED as designed, with a strengthened requirement.** Self-exports with no CA
+  developer certificate are **unsigned but SHA-256 integrity-checked**, and import as
+  `unverified`. Signed exports verify against `ca.json` exactly like `.cumod`;
+  `tampered`/`revoked` bundles **hard-reject**. **Added requirement:** the `unverified` import
+  path MUST show a clear, explicit, separately-acknowledged warning that the project is
+  unsigned/unverified and its authenticity could not be verified — implemented as the **two-step
+  import dialog** (Step 1 authenticity acknowledgement with an "I understand — continue anyway"
+  button, then the normal replace confirmation). See Dialog copy → "UNVERIFIED project".
+- **DP-2 — APPROVED.** `tampered`/`revoked` bundled modules abort the whole import.
+- **DP-3, DP-4, DP-5, DP-7 — APPROVED as designed.**
+- **DP-6 — APPROVED with a correction (user-revised).** On Reset, **all built-in modules are
+  ENABLED** in the config's `Modules` array (full shipped folder set + `"scene"`), while the
+  `Default` scene stays **empty** (no placed module instances). `config.example.js` is the
+  single source of truth, carries the full built-in list, and is still **copied verbatim** on
+  reset; a round-trip test asserts the example's `Modules` equals `[...BUILT_IN_MODULES,
+  "scene"]` from the shipped folders so the list cannot silently drift. See DP-6 and the
+  config.example.js Audit.
+- **Dialog copy & config.example.js audit — APPROVED as written**, including removing the
+  `webcam`/`pngtuber` global blocks (no global schema) and keeping
+  `chat`/`emote`/`AudioVisualiser`/`StreamerBot`/`Bots`, and the hard `};`-terminator loader
+  constraint.
+
+**Post-approval additions/corrections folded in (doc-accuracy & one new guard; no architectural
+change to the approved flows):**
+
+1. **New `manifest.requiredModules` + import dependency guard (user follow-up, cross-version
+   safety).** Because a `.cuproj` bundles only **custom** `.cumod`s, the manifest now also
+   records the **complete used-module set** — the union of every scene-referenced module `_type`
+   and every `config.Modules` entry, each tagged `builtin`/`custom`. On import, every `custom`
+   required module must be bundled, and every `builtin` required module must exist in the
+   **importing app's** `BUILT_IN_MODULES`; a missing built-in (e.g. a newer export using a
+   built-in an older install lacks) is a **hard reject before any mutation**, naming the module
+   and the exporting/local app versions. See manifest schema (`requiredModules`), "Deriving the
+   used-module set", Import flow step 3a, the validation table, error handling, and test 13.
+2. **MEDIUM precedent correction.** `module-install` **does** call
+   `dialog.showMessageBox` for `tampered` modules in the main process (`main.js` ~line 381);
+   the earlier claim that it did not was wrong and is retracted. The import dialog therefore
+   follows an established in-file pattern. See Component/IPC → "Precedent (corrected)" and
+   finding 9.
+3. **NIT — `signingOpts` shape clarified.** `createCuproj`'s `signingOpts` is optional
+   (`null` ⇒ unsigned); when present it is the same `{mode:'key',privateKey,certificate}` /
+   `{mode:'external',…}` shape `module-export` already accepts; it signs only `zipHash` and
+   copies the cert verbatim. See the `cuproj.js` exports.
+4. **NIT — `VerifyResult` typedef completed.** `verifyCuproj` returns the full five-state
+   union `{status:'verified'|'unverified'|'tampered'|'revoked'|'invalid', developer?, reason?}`;
+   `'revoked'` is a CRL hit and a hard reject. See the `verifyCuproj` export.
+5. **NIT — `BUILT_IN_MODULES` identifier-collision risk noted.** It is a new module-scoped
+   `const` (confirm no existing identifier clashes before adding), does not shadow the existing
+   `getBuiltInModules()`, carries a pointer comment, and is derived after first-run module sync.
+   See DP-4 "Identifier-collision note".
