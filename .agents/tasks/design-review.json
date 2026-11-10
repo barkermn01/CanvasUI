@@ -1,0 +1,38 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "title": "Design's 'correction' about module-install is factually wrong",
+      "location": "Component/IPC architecture - 'Correction to the earlier design's stated precedent'; Dialog copy closing note",
+      "problem": "The design claims, as source-verified, that module-install does NOT show a warning dialog in the main process. The actual main.js code DOES call dialog.showMessageBox (Cancel / Install Anyway) in the main process when verification.status === 'tampered', returning {success:false,error:'Cancelled'} on Cancel. The false claim also undercuts DP-2's rationale, which asserts the renderer drives the 'Install Anyway' interaction.",
+      "fix": "Replace the 'Correction' paragraph to state accurately that module-install already shows a main-process showMessageBox for a tampered module, so the project-import main-process dialog MATCHES existing precedent; fix DP-2's rationale sentence to reflect that the tampered 'Install Anyway' prompt is main-process, not renderer-driven. No behavior change, only correct the cited prose."
+    },
+    {
+      "id": 2,
+      "severity": "NIT",
+      "title": "signingOpts external field name under-specified",
+      "location": "DP-1 table / Export flow step 2",
+      "problem": "module-export accepts {mode:'key', privateKey:<hex seed string>, certificate} and {mode:'external', signature:<hex>, certificate}. The design abbreviates external as {mode:'external', ...} and describes privateKey loosely.",
+      "fix": "Pin exact shapes: key.privateKey is a hex seed string (wrapped into PKCS8 by main.js); external fields are signature (hex) and certificate (JSON). State packProject passes signingOpts straight through like module-export does."
+    },
+    {
+      "id": 3,
+      "severity": "NIT",
+      "title": "verifyCumod JSDoc typedef omits 'revoked' though code returns it",
+      "location": ".cuproj container format - verifyCuproj return type",
+      "problem": "cumod.js VerifyResult JSDoc declares only verified|unverified|tampered|invalid, but verifyCumod returns {status:'revoked'} (Step 4 CRL check). An implementer following the typedef could build a non-exhaustive switch.",
+      "fix": "Add a note in the verifyCuproj section that cumod.js's typedef omits 'revoked' but the function returns it, and that verifyCuproj and the import switch must handle all five statuses including 'revoked'."
+    },
+    {
+      "id": 4,
+      "severity": "NIT",
+      "title": "BUILT_IN_MODULES identifier collision risk",
+      "location": "Files touched / DP-4 / Reset flow step 5 / Atomicity step 4",
+      "problem": "main.js already declares const BUILT_IN_MODULES = getBuiltInModules(). DP-4 proposes a disk-folder-derived set named BUILT_IN_MODULES; reassigning the const is a runtime error and shadowing creates two 'built-in' definitions under one name (the old one still used by module-list-installed/module-uninstall).",
+      "fix": "Name the new disk-folder set distinctly (e.g. SHIPPED_MODULE_FOLDERS), keep the existing const BUILT_IN_MODULES for module-list-installed/module-uninstall, and reference the new name consistently in DP-4, Reset step 5, and Atomicity step 4."
+    }
+  ],
+  "reviewDoc": "d:\\StreamStuff\\Software\\CanvasUI\\.worktrees\\project-import-export\\.agents\\tasks\\design-review.md"
+}
