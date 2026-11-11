@@ -49,7 +49,8 @@ class SettingsPanel {
             { id: 'server', label: 'Server' },
             { id: 'streamerbot', label: 'Streamer.bot' },
             { id: 'bots', label: 'Bots' },
-            { id: 'module-manager', label: 'Modules' }
+            { id: 'module-manager', label: 'Modules' },
+            { id: 'project', label: 'Project' }
         ];
 
         // Dynamic tabs from discovered modules with hasSettings
@@ -176,6 +177,10 @@ class SettingsPanel {
             case 'module-manager':
                 content.innerHTML = '';
                 this.#renderModuleManager(content);
+                return;
+            case 'project':
+                content.innerHTML = '';
+                this.#renderProject(content);
                 return;
             default: {
                 // Dynamic module tab — find the module info and render its config
@@ -1072,6 +1077,154 @@ class SettingsPanel {
             } else {
                 goBtn.textContent = '🔑 Generate';
                 goBtn.disabled = false;
+            }
+        });
+    }
+
+    #renderProject(container) {
+        container.innerHTML = `
+            <div class="settings-section">
+                <h3>Project</h3>
+                <p class="s-hint">Export your whole setup (config, media and signed modules) as a <code>.cuproj</code> file to share, or import one a designer sent you. Reset wipes everything back to a blank slate.</p>
+                <div class="module-manager-actions">
+                    <button id="pr-export-btn" class="mm-btn">📤 Export Project…</button>
+                    <button id="pr-import-btn" class="mm-btn">📥 Import Project…</button>
+                    <button id="pr-backup-btn" class="mm-btn">💾 Backup Now</button>
+                    <button id="pr-reset-btn" class="mm-btn mm-btn-danger">♻️ Reset to Blank…</button>
+                </div>
+                <div class="s-row">
+                    <label class="has-tooltip" data-tooltip="Sign the exported project with your developer key so streamers see it as verified. Leave off to export unsigned.">Sign with my developer key</label>
+                    <input type="checkbox" id="pr-sign-toggle">
+                </div>
+                <div id="pr-sign-fields" style="display:none">
+                    <div class="s-row">
+                        <label>Private Key</label>
+                        <button id="pr-browse-key" class="mm-btn-sm">Browse .pem</button>
+                        <span id="pr-key-status" class="export-file-status">No key selected</span>
+                    </div>
+                    <div class="s-row">
+                        <label>Certificate</label>
+                        <button id="pr-browse-cert" class="mm-btn-sm">Browse .pem</button>
+                        <span id="pr-cert-status" class="export-file-status">No certificate selected</span>
+                    </div>
+                </div>
+                <pre id="pr-status" class="pr-status"></pre>
+            </div>
+        `;
+
+        const statusEl = container.querySelector('#pr-status');
+        const setStatus = (msg) => { statusEl.textContent = msg; };
+
+        // Signing toggle + key material
+        let privateKeyHex = null;
+        let certificate = null;
+        const signToggle = container.querySelector('#pr-sign-toggle');
+        const signFields = container.querySelector('#pr-sign-fields');
+        signToggle.addEventListener('change', () => {
+            signFields.style.display = signToggle.checked ? '' : 'none';
+        });
+
+        container.querySelector('#pr-browse-key').addEventListener('click', async () => {
+            const seedHex = await window.api.moduleBrowseKey();
+            if (seedHex) {
+                privateKeyHex = seedHex;
+                const el = container.querySelector('#pr-key-status');
+                el.textContent = '✓ Key loaded';
+                el.classList.add('export-file-ok');
+            }
+        });
+
+        container.querySelector('#pr-browse-cert').addEventListener('click', async () => {
+            const cert = await window.api.moduleBrowseCert();
+            if (cert && cert.error) {
+                alert(cert.error);
+            } else if (cert) {
+                certificate = cert;
+                const el = container.querySelector('#pr-cert-status');
+                el.textContent = `✓ ${cert.developer || 'Certificate loaded'}`;
+                el.classList.add('export-file-ok');
+            }
+        });
+
+        // Progress events from the main process (phase text)
+        window.api.onProjectProgress((event, data) => {
+            if (data && data.message) setStatus(data.message);
+        });
+
+        // Build signingOpts from the toggle (null when off => unsigned per DP-1)
+        const getSigningOpts = () => {
+            if (!signToggle.checked) return null;
+            if (!privateKeyHex || !certificate) {
+                return { error: 'Please select both a private key and certificate, or turn off signing.' };
+            }
+            return { mode: 'key', privateKey: privateKeyHex, certificate };
+        };
+
+        // Shared post-op reload (import / reset): re-pull config + refresh modules
+        const applyReload = async () => {
+            const r = await window.api.autoLoadConfig();
+            if (r) EditorState.loadConfig(r.config);
+            await this.#reloadModuleRegistry();
+        };
+
+        container.querySelector('#pr-export-btn').addEventListener('click', async () => {
+            const signingOpts = getSigningOpts();
+            if (signingOpts && signingOpts.error) {
+                setStatus('⚠️ ' + signingOpts.error);
+                return;
+            }
+            setStatus('📤 Exporting project…');
+            const result = await window.api.projectExport(signingOpts);
+            if (!result || result.cancelled) {
+                setStatus('');
+            } else if (result.error || result.success === false) {
+                setStatus('⚠️ Export failed: ' + (result.error || 'Unknown error'));
+            } else {
+                let msg = '✓ Exported to:\n' + result.path;
+                if (result.warnings && result.warnings.length) {
+                    msg += '\n\n⚠️ ' + result.warnings.join('\n⚠️ ');
+                }
+                setStatus(msg);
+            }
+        });
+
+        container.querySelector('#pr-backup-btn').addEventListener('click', async () => {
+            setStatus('💾 Backing up current project…');
+            const result = await window.api.projectBackupNow();
+            if (result && result.success) {
+                setStatus('✓ Backup saved to:\n' + result.path);
+            } else {
+                setStatus('⚠️ Backup failed: ' + ((result && result.error) || 'Unknown error'));
+            }
+        });
+
+        container.querySelector('#pr-import-btn').addEventListener('click', async () => {
+            setStatus('📥 Importing project…');
+            const result = await window.api.projectImport();
+            if (result && result.reload) {
+                await applyReload();
+                setStatus('✓ Project imported.');
+            } else if (!result || result.cancelled) {
+                setStatus('');
+            } else if (result.error) {
+                setStatus('⚠️ Import failed: ' + result.error);
+            } else {
+                setStatus('');
+            }
+        });
+
+        container.querySelector('#pr-reset-btn').addEventListener('click', async () => {
+            setStatus('♻️ Resetting…');
+            const result = await window.api.projectReset();
+            if (result && result.reload) {
+                await applyReload();
+                setStatus('✓ Reset to blank.');
+            } else if (!result || result.cancelled) {
+                setStatus('');
+            } else if (result.error) {
+                setStatus('⚠️ Reset failed: ' + result.error);
+            } else {
+                setStatus('');
             }
         });
     }

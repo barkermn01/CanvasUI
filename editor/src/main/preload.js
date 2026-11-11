@@ -43,7 +43,7 @@ contextBridge.exposeInMainWorld('api', {
     onMediaChanged: (callback) => ipcRenderer.on('media-changed', callback),
 
     // Project import/export/reset
-    projectExport: () => ipcRenderer.invoke('project-export'),
+    projectExport: (signingOpts) => ipcRenderer.invoke('project-export', signingOpts),
     projectImport: () => ipcRenderer.invoke('project-import'),
     projectReset: () => ipcRenderer.invoke('project-reset'),
     projectBackupNow: () => ipcRenderer.invoke('project-backup-now'),
