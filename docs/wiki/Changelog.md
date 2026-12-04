@@ -1,5 +1,60 @@
 # Changelog
 
+## v1.5.0 — Share Your Setup
+
+### New: Project Import / Export / Reset
+- New **Project** tab in Settings with Export, Import, Backup Now and Reset to Blank
+- Export bundles your whole setup — config, all media, and custom modules (as signed `.cumod` packages) — into one `.cuproj` file
+- Every file in a `.cuproj` carries a SHA-256 checksum; import rejects any bundle that has been modified or has extra files added
+- Optional signing with your developer key, so streamers see the project as verified
+- Unsigned projects can still be imported, after an explicit "Unverified Project" warning
+- Tampered or revoked projects and modules are always rejected
+- Import replaces your current setup and prompts you to export a backup first (Cancel / Continue / Export Current)
+- Reset to Blank (with a confirm prompt) clears media and custom modules and restores a blank config with all built-in modules enabled
+- Automatic `.cuproj` backup before every import and reset (last 10 kept in `backups/`); backups are never served to OBS
+- Imports from a newer CanvasUI that use modules this version doesn't have are refused with a clear message
+
+### 11 New Modules
+- Alert, Bit Collector, Clock, Countdown Timer, Event Ticker, Goal Bar, Hype Train, Poll Display, Shoutout Card, Spritesheet, Viewer Count
+
+### Native Streamer.bot Events
+- Modules can subscribe directly to native Streamer.bot events (`Twitch.*`, `Kick.*`, …) alongside custom actions
+- Alerts, ticker and bit collector handle gift upgrades, charity donations and Kick gifted subs
+- Corrected event field names for gift subs, hype trains, shoutouts and polls from live testing
+
+### Editor
+- Rotate modules with a drag handle (15° snap, hold Shift for free rotation)
+- Crop modules with a dedicated crop mode, context menu and crop handles
+- Palette mini mode, module icon images, hide labels; grid-only palette layout
+- Color picker supports RGBA; new `gamepadDevice` and `gamepadButton` property types
+- Raw CSS mode toggle and an explicit Save button in CSS editor sections
+- Faster canvas rendering — no full rebuild on settings or selection changes
+- Active scene persists across overlay reloads
+
+### Fixes
+- The copied OBS URL now includes `ENABLE_OBS_WEBSOCKET_DEBUG=1`, which OBS needs to allow the overlay's WebSocket connections
+- Chat message box borders no longer clip at area edges
+- Poll auto-hides when it ends; hype train progress calculated correctly
+- Shoutouts use the correct Streamer.bot fields and no longer duplicate
+- Custom action messages take priority over native events; ticker auto-scales
+- UTF-8 charset fix; built-in module list is detected dynamically
+- Removed a stale `testmod` entry from `modules.json`
+
+## v1.4.2
+
+- New Steering Wheel, Gamepad Button and Gamepad D-Pad modules, with a `gamepadDevice` property type
+- PNGTuber 4-image pose system
+- Modules are auto-registered in the config when added
+- Installer adds CanvasUI to `PATH`
+
+## v1.4.1
+
+- `.cumod` signed module format with Ed25519 signatures and a certificate chain
+- CA signing request issue template and certificate revocation list; revoked certificates fully disable modules
+- Module signing and CSR process documented in the Developer Guide
+- Kick emotes render when positions are duplicated or missing
+- Emotes render at the correct aspect ratio
+
 ## v1.4.0 — Cross Platform
 
 ### Cross-Platform Support
