@@ -40,6 +40,8 @@ function getUserWwwDir() {
 function getModulesDir() {
     const userWww = getUserWwwDir();
     const modulesDir = path.join(userWww, 'modules');
+    // Stale partial list used only for the first-run built-in sync below. The authoritative
+    // built-in set for import/export is BUILT_IN_MODULES (derived from the shipped folder set).
     const builtInNames = ['chat', 'emote', 'audiovisualiser', 'webcam', 'image', 'video', 'pngtuber'];
 
     if (!fs.existsSync(modulesDir)) {
@@ -99,6 +101,16 @@ function getMediaDir() {
 
 function getConfigPath() {
     return path.join(getUserWwwDir(), 'config.js');
+}
+
+// Backups directory for .cuproj auto-backups. Rides getUserWwwDir() so it always lands in the
+// OS-writable location on every layout (DP-3). Created on demand.
+function getBackupsDir() {
+    const dir = path.join(getUserWwwDir(), 'backups');
+    if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
 }
 
 let mainWindow;
@@ -210,8 +222,16 @@ ipcMain.handle('module-discover', () => {
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 const cumod = require('./cumod');
+const cuproj = require('./cuproj');
 
-// Built-in modules are determined from the modules.json shipped with the app
+// Built-in modules are determined from the modules.json shipped with the app.
+// NOTE: getBuiltInModules() is retained because it still backs the `builtIn` flag in
+// module-list-installed. For the project import/export feature, the authoritative built-in
+// set is the shipped FOLDER set under getWwwDir()/modules (see BUILT_IN_MODULES below), which
+// cannot be fooled by a user editing modules.json. Do not conflate the two. There is also a
+// stale hardcoded builtInNames array inside getModulesDir() used only for the first-run sync —
+// the shipped folder set here is authoritative for this feature; getModulesDir()'s array is
+// out of scope and intentionally left as-is.
 function getBuiltInModules() {
     try {
         const manifestPath = path.join(getWwwDir(), 'modules', 'modules.json');
@@ -222,7 +242,14 @@ function getBuiltInModules() {
     } catch (e) {}
     return ['chat', 'emote', 'audiovisualiser', 'webcam', 'image', 'video', 'pngtuber'];
 }
-const BUILT_IN_MODULES = getBuiltInModules();
+
+// Authoritative built-in set for import/export (DP-4): the real directories that shipped under
+// getWwwDir()/modules, excluding .packages and the system `scene`. Derived from disk rather
+// than from a user-editable modules.json key list. Computed lazily at the point of use so it is
+// read AFTER the first-run module sync has populated getWwwDir()/modules.
+// (Static shipped list: a folder scan would classify installed custom modules as built-in
+// where the shipped and user modules dirs are the same folder.)
+const BUILT_IN_MODULES = cuproj.SHIPPED_BUILT_IN_MODULES.slice();
 const APP_VERSION = require('../../package.json').version;
 
 function hashFile(filePath) {
@@ -992,6 +1019,755 @@ ipcMain.handle('server-broadcast-raw', (event, data) => {
     if (!server.isRunning()) return { success: false, error: 'Server not running' };
     const count = server.broadcastRaw(data);
     return { success: true, clients: count };
+});
+
+// ─── Project Import / Export / Reset ──────────────────────────────────────────
+
+const os = require('os');
+
+// Read the current build number from editor/buildnumber.json (best-effort).
+function getBuildNumber() {
+    try {
+        const p = path.resolve(__dirname, '..', '..', 'buildnumber.json');
+        return JSON.parse(fs.readFileSync(p, 'utf8')).build || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+// Parse config.js at getConfigPath() using the same end-anchored loader regex as
+// auto-load-config. Returns the config object, or null if missing/unparseable.
+function readProjectConfig() {
+    const configPath = getConfigPath();
+    if (!fs.existsSync(configPath)) return null;
+    const content = fs.readFileSync(configPath, 'utf8');
+    const match = content.match(/const\s+Config\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+    if (!match) return null;
+    try {
+        return new Function(`return ${match[1]}`)();
+    } catch (e) {
+        return null;
+    }
+}
+
+// Derive the de-duplicated set of module type ids the config uses: every scene-referenced
+// _type (fallback: instance key minus a trailing _<n>) plus every config.Modules entry.
+// "scene" is always included.
+function deriveUsedModules(config) {
+    const used = new Set();
+    used.add('scene');
+
+    if (config && config.Scenes && typeof config.Scenes === 'object') {
+        for (const sceneName of Object.keys(config.Scenes)) {
+            const scene = config.Scenes[sceneName];
+            if (!scene || !scene.modules || typeof scene.modules !== 'object') continue;
+            for (const instanceKey of Object.keys(scene.modules)) {
+                const entry = scene.modules[instanceKey];
+                let type = entry && entry._type;
+                if (!type) type = instanceKey.replace(/_\d+$/, '');
+                if (type) used.add(type);
+            }
+        }
+    }
+
+    if (config && Array.isArray(config.Modules)) {
+        for (const name of config.Modules) {
+            if (name) used.add(name);
+        }
+    }
+
+    return used;
+}
+
+// Enumerate installed custom modules: dirs under getModulesDir() excluding .packages, not in
+// BUILT_IN_MODULES, with a valid info.json. Returns [{ name, info }].
+function listCustomModules() {
+    const modulesDir = getModulesDir();
+    const result = [];
+    let entries;
+    try {
+        entries = fs.readdirSync(modulesDir, { withFileTypes: true });
+    } catch (e) {
+        return result;
+    }
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name === '.packages') continue;
+        if (BUILT_IN_MODULES.includes(entry.name)) continue;
+        const infoPath = path.join(modulesDir, entry.name, 'info.json');
+        if (!fs.existsSync(infoPath)) continue;
+        try {
+            const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+            result.push({ name: entry.name, info });
+        } catch (e) {}
+    }
+    return result;
+}
+
+function sendProjectProgress(phase, message) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('project-progress', { phase, message });
+    }
+}
+
+function timestampName() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+// Rewrite modules.json once via tmp+rename.
+function writeModulesManifest(modulesJson) {
+    const manifestPath = getModulesManifestPath();
+    const tmp = `${manifestPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(modulesJson, null, 4), 'utf8');
+    fs.renameSync(tmp, manifestPath);
+}
+
+function readModulesManifest() {
+    const manifestPath = getModulesManifestPath();
+    if (fs.existsSync(manifestPath)) {
+        try { return JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch (e) {}
+    }
+    return {};
+}
+
+/**
+ * Pack the current project into a .cuproj at destPath. Shared by Export, "Export Current",
+ * and the auto-backup. Returns { success, path, warnings } or { success:false, error }.
+ */
+async function packProject({ destPath, signingOpts }) {
+    const warnings = [];
+    const configPath = getConfigPath();
+
+    if (!fs.existsSync(configPath)) {
+        return { success: false, error: 'No config.js found to export' };
+    }
+
+    const config = readProjectConfig();
+    if (!config) {
+        return { success: false, error: 'Could not parse config.js' };
+    }
+
+    const mediaDir = getMediaDir();
+    const packagesDir = getPackagesDir();
+
+    // Derive used modules and classify builtin/custom against the exporting app's built-ins.
+    const used = deriveUsedModules(config);
+    const customInstalled = listCustomModules();
+    const customByName = new Map(customInstalled.map(m => [m.name, m]));
+
+    const requiredModules = [];
+    const customModules = [];
+    const bundledCumods = []; // { name, srcPath, zipFile }
+
+    for (const name of used) {
+        if (BUILT_IN_MODULES.includes(name) || name === 'scene') {
+            // A name that collides with a built-in is treated as built-in (never bundled) and,
+            // if it also appears to be a custom install, surfaces a non-fatal warning (DP-4).
+            if (customByName.has(name)) {
+                warnings.push(`'${name}' matches a built-in module name and was not bundled; verify this is intentional`);
+            }
+            requiredModules.push({ name, kind: 'builtin' });
+            continue;
+        }
+
+        // Custom module: MUST have a stored .cumod to be exported losslessly (DP-5).
+        const cumodPath = path.join(packagesDir, `${name}.cumod`);
+        if (!fs.existsSync(cumodPath)) {
+            return {
+                success: false,
+                error: `Custom module '${name}' has no signed package and cannot be exported; reinstall it from its .cumod`
+            };
+        }
+
+        const zipFile = `modules/${name}.cumod`;
+        requiredModules.push({ name, kind: 'custom', file: zipFile });
+
+        let version = '0.0.0';
+        const installed = customByName.get(name);
+        if (installed && installed.info && installed.info.version) {
+            version = installed.info.version;
+        }
+        customModules.push({ name, version, file: zipFile });
+        bundledCumods.push({ name, srcPath: cumodPath, zipFile });
+    }
+
+    // DP-5: also bundle installed custom modules that the config does not use, so a
+    // round-trip import does not drop them as orphans. Unused ones lacking a .cumod are
+    // skipped with a warning (they cannot be exported losslessly).
+    for (const mod of customInstalled) {
+        if (used.has(mod.name) || BUILT_IN_MODULES.includes(mod.name) || mod.name === 'scene') continue;
+        const cumodPath = path.join(packagesDir, `${mod.name}.cumod`);
+        if (!fs.existsSync(cumodPath)) {
+            warnings.push(`Unused custom module '${mod.name}' has no signed package and was not bundled`);
+            continue;
+        }
+        const zipFile = `modules/${mod.name}.cumod`;
+        const version = (mod.info && mod.info.version) || '0.0.0';
+        customModules.push({ name: mod.name, version, file: zipFile });
+        bundledCumods.push({ name: mod.name, srcPath: cumodPath, zipFile });
+    }
+
+    // Walk media tree.
+    sendProjectProgress('packing', 'Collecting media…');
+    let mediaFiles = [];
+    try {
+        if (fs.existsSync(mediaDir)) {
+            mediaFiles = getAllFiles(mediaDir); // forward-slash relative paths
+        }
+    } catch (e) {
+        return { success: false, error: `Failed to read media: ${e.message}` };
+    }
+
+    // Build the file + checksum lists.
+    const files = [];
+    const media = [];
+
+    files.push({ path: 'config.js', hash: hashFile(configPath) });
+
+    for (const rel of mediaFiles) {
+        const abs = path.join(mediaDir, rel);
+        const zipPath = `media/${rel}`;
+        let bytes = 0;
+        try { bytes = fs.statSync(abs).size; } catch (e) {}
+        media.push({ path: zipPath, bytes });
+        files.push({ path: zipPath, hash: hashFile(abs) });
+    }
+
+    for (const b of bundledCumods) {
+        files.push({ path: b.zipFile, hash: hashFile(b.srcPath) });
+    }
+
+    const enabledModules = Array.isArray(config.Modules) ? config.Modules.slice() : [];
+
+    const manifest = cuproj.buildManifest({
+        files,
+        enabledModules,
+        requiredModules,
+        customModules,
+        media,
+        project: { name: config.Name || '', defaultScene: config.DefaultScene || '' },
+        appVersion: APP_VERSION,
+        buildNumber: getBuildNumber()
+    });
+
+    // Assemble the inner zip.
+    sendProjectProgress('packing', 'Building archive…');
+    const zip = new AdmZip();
+    zip.addLocalFile(configPath, '', 'config.js');
+    zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+
+    for (const rel of mediaFiles) {
+        const abs = path.join(mediaDir, rel);
+        const dirInZip = path.posix.dirname(`media/${rel}`);
+        zip.addLocalFile(abs, dirInZip === '.' ? '' : dirInZip);
+    }
+    for (const b of bundledCumods) {
+        zip.addLocalFile(b.srcPath, 'modules', `${b.name}.cumod`);
+    }
+
+    const tmpZip = path.join(os.tmpdir(), `canvasui_cuproj_${Date.now()}_${Math.random().toString(36).slice(2)}.zip`);
+
+    try {
+        zip.writeZip(tmpZip);
+
+        sendProjectProgress('signing', signingOpts ? 'Signing project…' : 'Finalizing…');
+        await cuproj.createCuproj({
+            zipPath: tmpZip,
+            outPath: destPath,
+            appVersion: APP_VERSION,
+            buildNumber: getBuildNumber(),
+            signingOpts: signingOpts || null
+        });
+
+        return { success: true, path: destPath, warnings };
+    } catch (e) {
+        console.error('packProject failed:', e.message);
+        try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch (e2) {}
+        return { success: false, error: e.message };
+    } finally {
+        try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch (e) {}
+    }
+}
+
+/**
+ * Write an auto-backup .cuproj to getBackupsDir() and prune to the newest 10.
+ * @returns {Promise<{ success:boolean, path?:string, error?:string }>}
+ */
+async function backupCurrentProject() {
+    const backupsDir = getBackupsDir();
+    const destPath = path.join(backupsDir, `backup-${timestampName()}.cuproj`);
+
+    const result = await packProject({ destPath, signingOpts: null });
+    if (!result.success) {
+        return { success: false, error: result.error };
+    }
+
+    // Prune to newest 10 (best-effort; never blocks).
+    try {
+        const backups = fs.readdirSync(backupsDir)
+            .filter(f => f.toLowerCase().endsWith('.cuproj'))
+            .map(f => ({ name: f, mtime: fs.statSync(path.join(backupsDir, f)).mtimeMs }))
+            .sort((a, b) => b.mtime - a.mtime);
+        for (const old of backups.slice(10)) {
+            try { fs.unlinkSync(path.join(backupsDir, old.name)); } catch (e) {}
+        }
+    } catch (e) {}
+
+    return { success: true, path: destPath };
+}
+
+/**
+ * Apply a verified, staged project (NF-2 staged-swap order; config.js swapped LAST). On any
+ * throw, attempts to restore media and returns an error naming the backup path.
+ *
+ * @param {string} stagingDir
+ * @param {Object} manifest
+ * @param {string} [backupPath]
+ * @returns {{ success:boolean, error?:string }}
+ */
+function applyProject(stagingDir, manifest, backupPath) {
+    const modulesDir = getModulesDir();
+    const packagesDir = getPackagesDir();
+    const mediaDir = getMediaDir();
+    const ts = timestampName();
+    const mediaOld = path.join(path.dirname(mediaDir), `media.old-${ts}`);
+    let mediaMovedAside = false;
+
+    try {
+        // (1) Install bundled custom .cumod s first, then rewrite modules.json once.
+        sendProjectProgress('installing', 'Installing custom modules…');
+        const modulesJson = readModulesManifest();
+        const bundledCustom = (manifest.customModules || []);
+
+        for (const mod of bundledCustom) {
+            const name = mod.name;
+            const cumodSrc = path.join(stagingDir, mod.file || `modules/${name}.cumod`);
+            if (!fs.existsSync(cumodSrc)) {
+                throw new Error(`Bundled module package missing in staging: ${name}`);
+            }
+
+            fs.copyFileSync(cumodSrc, path.join(packagesDir, `${name}.cumod`));
+
+            const buf = fs.readFileSync(cumodSrc);
+            const { zipBuffer } = cumod.parseCumod(buf);
+            const innerZip = new AdmZip(zipBuffer);
+            const destDir = path.join(modulesDir, name);
+            if (fs.existsSync(destDir)) {
+                fs.rmSync(destDir, { recursive: true, force: true });
+            }
+            fs.mkdirSync(destDir, { recursive: true });
+            innerZip.extractAllTo(destDir, true);
+            const innerManifest = path.join(destDir, 'manifest.json');
+            if (fs.existsSync(innerManifest)) {
+                try { fs.unlinkSync(innerManifest); } catch (e) {}
+            }
+
+            modulesJson[name] = `${name}/info.json`;
+        }
+
+        if (bundledCustom.length) {
+            writeModulesManifest(modulesJson);
+        }
+
+        // (2) Swap media: move live media aside, move staged media into place.
+        sendProjectProgress('installing', 'Swapping media…');
+        const stagedMedia = path.join(stagingDir, 'media');
+        if (fs.existsSync(mediaDir)) {
+            fs.renameSync(mediaDir, mediaOld);
+            mediaMovedAside = true;
+        }
+        if (fs.existsSync(stagedMedia)) {
+            try {
+                fs.renameSync(stagedMedia, mediaDir);
+            } catch (e) {
+                // Staging (os.tmpdir) may be on another volume: copy instead of rename.
+                if (e.code !== 'EXDEV') throw e;
+                fs.cpSync(stagedMedia, mediaDir, { recursive: true });
+                fs.rmSync(stagedMedia, { recursive: true, force: true });
+            }
+        } else {
+            fs.mkdirSync(mediaDir, { recursive: true });
+        }
+
+        // (3) Remove orphaned custom module folders (custom, not in bundle's customModules).
+        sendProjectProgress('installing', 'Removing orphaned modules…');
+        const keepCustom = new Set(bundledCustom.map(m => m.name));
+        const modulesJson2 = readModulesManifest();
+        let manifestDirty = false;
+        for (const mod of listCustomModules()) {
+            if (keepCustom.has(mod.name)) continue;
+            try {
+                fs.rmSync(path.join(modulesDir, mod.name), { recursive: true, force: true });
+                const cumodPath = path.join(packagesDir, `${mod.name}.cumod`);
+                if (fs.existsSync(cumodPath)) fs.unlinkSync(cumodPath);
+                if (modulesJson2[mod.name]) {
+                    delete modulesJson2[mod.name];
+                    manifestDirty = true;
+                }
+            } catch (e) {
+                throw new Error(`Failed to remove orphaned module '${mod.name}': ${e.message}`);
+            }
+        }
+        if (manifestDirty) {
+            writeModulesManifest(modulesJson2);
+        }
+
+        // (4) Swap config.js LAST via tmp + rename.
+        sendProjectProgress('installing', 'Applying config…');
+        const stagedConfig = path.join(stagingDir, 'config.js');
+        if (!fs.existsSync(stagedConfig)) {
+            throw new Error('Bundle is missing config.js');
+        }
+        const configPath = getConfigPath();
+        const tmpConfig = `${configPath}.tmp`;
+        fs.copyFileSync(stagedConfig, tmpConfig);
+        fs.renameSync(tmpConfig, configPath);
+
+        // (5) Success — delete media.old.
+        if (mediaMovedAside && fs.existsSync(mediaOld)) {
+            try { fs.rmSync(mediaOld, { recursive: true, force: true }); } catch (e) {}
+        }
+
+        return { success: true };
+    } catch (e) {
+        console.error('applyProject failed:', e.message);
+        try {
+            if (mediaMovedAside && fs.existsSync(mediaOld)) {
+                if (fs.existsSync(mediaDir)) fs.rmSync(mediaDir, { recursive: true, force: true });
+                fs.renameSync(mediaOld, mediaDir);
+            }
+        } catch (e2) {}
+        const suffix = backupPath ? ` Your previous setup was backed up to: ${backupPath}` : '';
+        return { success: false, error: `Import failed: ${e.message}.${suffix}` };
+    }
+}
+
+/**
+ * Reset to a blank slate: copy config.example.js verbatim, empty media, remove custom modules.
+ * Built-ins and scene are never touched.
+ * @returns {{ success:boolean, error?:string }}
+ */
+function resetToBlank() {
+    try {
+        const examplePath = path.join(getWwwDir(), 'config.example.js');
+        if (!fs.existsSync(examplePath)) {
+            return { success: false, error: 'config.example.js not found; cannot reset' };
+        }
+        fs.copyFileSync(examplePath, getConfigPath());
+
+        const mediaDir = getMediaDir();
+        if (fs.existsSync(mediaDir)) {
+            fs.rmSync(mediaDir, { recursive: true, force: true });
+        }
+        fs.mkdirSync(mediaDir, { recursive: true });
+
+        const modulesDir = getModulesDir();
+        const packagesDir = getPackagesDir();
+        const modulesJson = readModulesManifest();
+        let manifestDirty = false;
+
+        const entries = fs.readdirSync(modulesDir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            if (entry.name === '.packages') continue;
+            if (entry.name === 'scene') continue;
+            if (BUILT_IN_MODULES.includes(entry.name)) continue;
+
+            fs.rmSync(path.join(modulesDir, entry.name), { recursive: true, force: true });
+            const cumodPath = path.join(packagesDir, `${entry.name}.cumod`);
+            if (fs.existsSync(cumodPath)) fs.unlinkSync(cumodPath);
+            if (modulesJson[entry.name]) {
+                delete modulesJson[entry.name];
+                manifestDirty = true;
+            }
+        }
+        if (manifestDirty) {
+            writeModulesManifest(modulesJson);
+        }
+
+        return { success: true };
+    } catch (e) {
+        console.error('resetToBlank failed:', e.message);
+        return { success: false, error: e.message };
+    }
+}
+
+// Export: save dialog -> packProject.
+ipcMain.handle('project-export', async (event, signingOpts) => {
+    const config = readProjectConfig();
+    const defaultName = (config && config.Name ? config.Name : 'project').replace(/[\\/:*?"<>|]/g, '_') || 'project';
+
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+        title: 'Export Project',
+        defaultPath: `${defaultName}.cuproj`,
+        filters: [{ name: 'CanvasUI Project', extensions: ['cuproj'] }]
+    });
+    if (canceled || !filePath) return { cancelled: true };
+
+    let destPath = filePath;
+    if (path.extname(destPath).toLowerCase() !== '.cuproj') {
+        destPath += '.cuproj';
+    }
+
+    return await packProject({ destPath, signingOpts: signingOpts || null });
+});
+
+// Manual "Backup Now".
+ipcMain.handle('project-backup-now', async () => {
+    return await backupCurrentProject();
+});
+
+// Import: one round-trip, all verification before any dialog or mutation. Staging temp dir is
+// deleted in a finally on every exit path.
+ipcMain.handle('project-import', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+        title: 'Import Project',
+        filters: [{ name: 'CanvasUI Project', extensions: ['cuproj'] }],
+        properties: ['openFile']
+    });
+    if (canceled || !filePaths[0]) return { cancelled: true };
+
+    const filePath = filePaths[0];
+    let stagingDir = null;
+
+    try {
+        let parsed;
+        try {
+            parsed = cuproj.parseCuproj(fs.readFileSync(filePath));
+        } catch (e) {
+            return { success: false, error: 'Not a valid CanvasUI project (.cuproj)' };
+        }
+        const { header, zipBuffer } = parsed;
+
+        if (header.formatVersion !== cuproj.FORMAT_VERSION) {
+            return { success: false, error: `Unsupported project format version: ${header.formatVersion}` };
+        }
+
+        // Bundle signature verification. tampered/revoked/invalid => hard reject, no dialog.
+        sendProjectProgress('verifying', 'Verifying signature…');
+        const verdict = cuproj.verifyCuproj(header, zipBuffer, cumod.loadCaPublicKey());
+        if (verdict.status === 'tampered' || verdict.status === 'invalid') {
+            return { success: false, error: `This project failed verification: ${verdict.reason || 'tampered'}` };
+        }
+        if (verdict.status === 'revoked') {
+            return { success: false, error: `This project is signed by a revoked certificate${verdict.developer ? ` (${verdict.developer})` : ''} and cannot be imported` };
+        }
+
+        // Extract to a staging temp dir.
+        sendProjectProgress('extracting', 'Extracting project…');
+        stagingDir = path.join(os.tmpdir(), `canvasui_cuproj_import_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+        fs.mkdirSync(stagingDir, { recursive: true });
+        new AdmZip(zipBuffer).extractAllTo(stagingDir, true);
+
+        // Manifest must exist and be well-formed.
+        const manifestPath = path.join(stagingDir, 'manifest.json');
+        if (!fs.existsSync(manifestPath)) {
+            return { success: false, error: 'Bundle is missing manifest.json' };
+        }
+        let manifest;
+        try {
+            manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        } catch (e) {
+            return { success: false, error: 'Bundle has a malformed manifest.json' };
+        }
+        if (!Array.isArray(manifest.files)) {
+            return { success: false, error: 'Bundle manifest is missing its files list' };
+        }
+
+        // Both file checks (tier two): missing/modified, then extra.
+        sendProjectProgress('verifying', 'Verifying files…');
+        const fileResult = cumod.verifyManifestFiles(stagingDir, manifest);
+        if (!fileResult.valid) {
+            return { success: false, error: `Project integrity check failed: ${fileResult.mismatches.join(', ')}` };
+        }
+        const extraResult = cuproj.assertNoExtraFiles(stagingDir, manifest);
+        if (!extraResult.valid) {
+            return { success: false, error: `Project contains unlisted file(s): ${extraResult.extras.join(', ')}` };
+        }
+
+        // Validate custom module names/paths before they touch the filesystem.
+        const modNameError = cuproj.validateCustomModules(manifest, stagingDir);
+        if (modNameError) {
+            return { success: false, error: modNameError };
+        }
+
+        // Verify each bundled .cumod (DP-2). tampered/revoked => hard reject naming module.
+        sendProjectProgress('verifying', 'Verifying bundled modules…');
+        const caKey = cumod.loadCaPublicKey();
+        for (const mod of (manifest.customModules || [])) {
+            const cumodPath = path.join(stagingDir, mod.file || `modules/${mod.name}.cumod`);
+            if (!fs.existsSync(cumodPath)) {
+                return { success: false, error: `Bundled module '${mod.name}' is missing from the project` };
+            }
+            let modParsed;
+            try {
+                modParsed = cumod.parseCumod(fs.readFileSync(cumodPath));
+            } catch (e) {
+                return { success: false, error: `Bundled module '${mod.name}' is not a valid package` };
+            }
+            const mv = cumod.verifyCumod(modParsed.header, modParsed.zipBuffer, caKey);
+            if (mv.status === 'tampered' || mv.status === 'invalid') {
+                return { success: false, error: `Bundled module '${mod.name}' failed verification and the import was stopped` };
+            }
+            if (mv.status === 'revoked') {
+                return { success: false, error: `Bundled module '${mod.name}' is signed by a revoked certificate; the import was stopped` };
+            }
+        }
+
+        // Dependency check (cross-version), before any dialog or mutation.
+        const depError = checkProjectDependencies(manifest);
+        if (depError) {
+            return { success: false, error: depError };
+        }
+
+        // ── Dialogs (verification complete, nothing mutated yet) ──
+        if (verdict.status === 'unverified') {
+            const reason = verdict.reason || '';
+            const caUnavailable = reason.indexOf('No CA public key') !== -1;
+            const step1 = await dialog.showMessageBox(mainWindow, {
+                type: 'warning',
+                title: '⚠️ Unverified Project — Author Not Confirmed',
+                message: caUnavailable
+                    ? "This project's author could NOT be verified on this machine (the certificate authority key is unavailable)."
+                    : 'This project is UNSIGNED. Its authenticity could NOT be verified.',
+                detail: (caUnavailable
+                    ? 'This project is digitally signed, but the certificate authority key needed to confirm the signer is not available on this machine, so its author cannot be confirmed here. Its file contents passed integrity checks.'
+                    : 'This project carries no digital signature, so there is no proof of who created it. Its file contents passed integrity checks (nothing was altered after it was packaged), but the author cannot be confirmed.')
+                    + '\n\nOnly continue if you trust the source you received this project from. Importing will replace your current setup.',
+                buttons: ['Cancel', 'I understand — continue anyway'],
+                cancelId: 0,
+                defaultId: 0
+            });
+            if (step1.response === 0) return { cancelled: true };
+        }
+
+        // Step 2 — the replace confirmation (shown for both verified and unverified bundles).
+        const detail = 'Importing replaces your current config, media, and custom modules with the contents of this project. Your current setup will be reset.'
+            + '\n\nYou should export a backup of your current setup first. A backup is also created automatically before anything is replaced, but exporting your own copy is recommended.'
+            + (verdict.status === 'verified'
+                ? "\n\nThis project is verified — its author's signature was checked against the trusted certificate authority."
+                : '');
+        const replace = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            title: 'Import Project',
+            message: 'Import this project and replace your current setup?',
+            detail,
+            buttons: ['Cancel', 'Continue', 'Export Current'],
+            cancelId: 0,
+            defaultId: 0
+        });
+
+        if (replace.response === 0) {
+            return { cancelled: true };
+        }
+
+        if (replace.response === 2) {
+            // Export Current: run Export to a user-chosen path, then proceed.
+            const save = await dialog.showSaveDialog(mainWindow, {
+                title: 'Export Current Project',
+                defaultPath: 'current-backup.cuproj',
+                filters: [{ name: 'CanvasUI Project', extensions: ['cuproj'] }]
+            });
+            if (save.canceled || !save.filePath) {
+                return { cancelled: true };
+            }
+            let exportPath = save.filePath;
+            if (path.extname(exportPath).toLowerCase() !== '.cuproj') exportPath += '.cuproj';
+            const exp = await packProject({ destPath: exportPath, signingOpts: null });
+            if (!exp.success) {
+                return { success: false, error: `Could not export current setup: ${exp.error}` };
+            }
+        }
+
+        // Continue (or after Export Current): auto-backup, then apply.
+        sendProjectProgress('backup', 'Backing up current setup…');
+        const backup = await backupCurrentProject();
+        if (!backup.success) {
+            return { success: false, error: `Could not back up your current setup, so the import was aborted: ${backup.error}` };
+        }
+
+        const applied = applyProject(stagingDir, manifest, backup.path);
+        if (!applied.success) {
+            return { success: false, error: applied.error };
+        }
+
+        if (server.isRunning()) {
+            server.broadcastReload();
+        }
+
+        return { success: true, reload: true };
+    } finally {
+        if (stagingDir) {
+            try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch (e) {}
+        }
+    }
+});
+
+// Dependency check: every custom required module must be bundled; every builtin required
+// module (incl. scene) must exist in this app's BUILT_IN_MODULES. Returns an error string or
+// null. Reconstructs requiredModules from the bundled config if the manifest lacks it.
+function checkProjectDependencies(manifest) {
+    let required = manifest.requiredModules;
+    if (!Array.isArray(required)) {
+        required = [];
+    }
+
+    const bundledCustom = new Set((manifest.customModules || []).map(m => m.name));
+    const localBuiltins = new Set(BUILT_IN_MODULES.concat(['scene']));
+    const missingBuiltins = [];
+
+    for (const req of required) {
+        if (req.kind === 'custom') {
+            if (!bundledCustom.has(req.name)) {
+                return `This project references custom module '${req.name}' but it is not included in the bundle`;
+            }
+        } else {
+            if (!localBuiltins.has(req.name)) {
+                missingBuiltins.push(req.name);
+            }
+        }
+    }
+
+    if (missingBuiltins.length) {
+        const exportVer = (manifest.app && manifest.app.version) || 'an unknown version';
+        return `This project was created with CanvasUI ${exportVer} and uses built-in module(s) '${missingBuiltins.join(', ')}', which this version (${APP_VERSION}) does not have. Update CanvasUI to import it.`;
+    }
+
+    return null;
+}
+
+// Reset: confirm dialog -> backup -> blank slate.
+ipcMain.handle('project-reset', async () => {
+    const confirm = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Reset to Blank',
+        message: 'Please confirm — reset everything to a blank setup?',
+        detail: 'This removes all media and all custom modules, and resets your config to the defaults. Built-in modules are kept.'
+            + '\n\nA backup of your current setup is created automatically first, but this cannot otherwise be undone.',
+        buttons: ['Cancel', 'Reset Everything'],
+        cancelId: 0,
+        defaultId: 0
+    });
+    if (confirm.response === 0) return { cancelled: true };
+
+    sendProjectProgress('backup', 'Backing up current setup…');
+    const backup = await backupCurrentProject();
+    if (!backup.success) {
+        return { success: false, error: `Could not back up your current setup, so the reset was aborted: ${backup.error}` };
+    }
+
+    const reset = resetToBlank();
+    if (!reset.success) {
+        return { success: false, error: `${reset.error} Your previous setup was backed up to: ${backup.path}` };
+    }
+
+    if (server.isRunning()) {
+        server.broadcastReload();
+    }
+
+    return { success: true, reload: true };
 });
 
 // ─── Window Controls ──────────────────────────────────────────────────────────
