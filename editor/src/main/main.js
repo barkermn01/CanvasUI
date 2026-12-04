@@ -247,19 +247,9 @@ function getBuiltInModules() {
 // getWwwDir()/modules, excluding .packages and the system `scene`. Derived from disk rather
 // than from a user-editable modules.json key list. Computed lazily at the point of use so it is
 // read AFTER the first-run module sync has populated getWwwDir()/modules.
-function getBuiltInModulesFromDisk() {
-    try {
-        const modulesDir = path.join(getWwwDir(), 'modules');
-        if (!fs.existsSync(modulesDir)) return [];
-        return fs.readdirSync(modulesDir, { withFileTypes: true })
-            .filter(e => e.isDirectory() && e.name !== '.packages')
-            .map(e => e.name)
-            .filter(n => n !== 'scene');
-    } catch (e) {
-        return [];
-    }
-}
-const BUILT_IN_MODULES = getBuiltInModulesFromDisk();
+// (Static shipped list: a folder scan would classify installed custom modules as built-in
+// where the shipped and user modules dirs are the same folder.)
+const BUILT_IN_MODULES = cuproj.SHIPPED_BUILT_IN_MODULES.slice();
 const APP_VERSION = require('../../package.json').version;
 
 function hashFile(filePath) {
@@ -1572,6 +1562,12 @@ ipcMain.handle('project-import', async () => {
         const extraResult = cuproj.assertNoExtraFiles(stagingDir, manifest);
         if (!extraResult.valid) {
             return { success: false, error: `Project contains unlisted file(s): ${extraResult.extras.join(', ')}` };
+        }
+
+        // Validate custom module names/paths before they touch the filesystem.
+        const modNameError = cuproj.validateCustomModules(manifest, stagingDir);
+        if (modNameError) {
+            return { success: false, error: modNameError };
         }
 
         // Verify each bundled .cumod (DP-2). tampered/revoked => hard reject naming module.

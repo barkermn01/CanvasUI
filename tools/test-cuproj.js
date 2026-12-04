@@ -367,6 +367,29 @@ async function main() {
     assert(typeof customErr === 'string' && customErr.includes('ghostwidget'),
         'dependency check rejects a required custom module that is not bundled');
 
+    // ── 17. Custom module name/path validation + static built-in list ────────
+    const stg = path.join(scratch, 'stg-validate');
+    const okMods = { customModules: [{ name: 'my-widget', file: 'modules/my-widget.cumod' }] };
+    assert(cuproj.validateCustomModules(okMods, stg) === null, 'valid custom module accepted');
+    for (const bad of ['..', '../x', '..\\..\\x', 'a/b', 'Chat', '', 'scene', 'chat', 'image']) {
+        const err = cuproj.validateCustomModules({ customModules: [{ name: bad }] }, stg);
+        assert(typeof err === 'string', `module name '${bad}' rejected`);
+    }
+    assert(typeof cuproj.validateCustomModules(
+        { customModules: [{ name: 'ok', file: '../../evil.cumod' }] }, stg) === 'string',
+        'module file escaping staging dir rejected');
+    assert(typeof cuproj.validateCustomModules(
+        { customModules: [{ name: 'ok' }, { name: 'ok' }] }, stg) === 'string',
+        'duplicate module names rejected');
+    // Static list is independent of what is installed in the modules folder.
+    const shipped = fs.readdirSync(path.join(__dirname, '..', 'www', 'modules'), { withFileTypes: true })
+        .filter(e => e.isDirectory() && e.name !== '.packages' && e.name !== 'scene')
+        .map(e => e.name);
+    for (const n of cuproj.SHIPPED_BUILT_IN_MODULES) {
+        assert(shipped.includes(n), `SHIPPED_BUILT_IN_MODULES '${n}' exists in www/modules`);
+    }
+    console.log('Custom module validation OK');
+
     console.log('\nAll tests passed!');
 }
 

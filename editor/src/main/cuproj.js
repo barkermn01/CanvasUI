@@ -30,6 +30,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const cumod = require('./cumod');
 
 const MAGIC = Buffer.from('CUPRJ', 'ascii');
@@ -371,7 +372,55 @@ function walkFiles(dir, base = '') {
     return results;
 }
 
+// Built-in modules that ship with the app (excluding the system `scene`). Static on purpose:
+// scanning the modules folder at runtime misclassifies installed custom modules as built-in
+// where the shipped and user modules dirs are the same folder (Windows, dev).
+// Keep in sync with www/modules/ (tools/test-cuproj.js has a drift guard).
+const SHIPPED_BUILT_IN_MODULES = [
+    'alert', 'audiovisualiser', 'bitcollector', 'chat', 'clock', 'countdown', 'emote',
+    'eventticker', 'gamepadbuttons', 'gamepaddpad', 'goalbar', 'hypetrain', 'image',
+    'pngtuber', 'poll', 'shoutout', 'spritesheet', 'steeringwheel', 'video', 'viewercount',
+    'webcam'
+];
+
+const MODULE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * Validate manifest.customModules before any filesystem use. The manifest is attacker
+ * controlled for unsigned bundles. Rejects unsafe names, built-in/scene names, duplicates, and
+ * file paths that resolve outside stagingDir.
+ * @returns {string|null} error message, or null when valid
+ */
+function validateCustomModules(manifest, stagingDir) {
+    const list = manifest && manifest.customModules;
+    if (list === undefined || list === null) return null;
+    if (!Array.isArray(list)) return 'Bundle manifest has an invalid customModules list';
+    const root = path.resolve(stagingDir);
+    const seen = new Set();
+    for (const mod of list) {
+        const name = mod && mod.name;
+        if (typeof name !== 'string' || !MODULE_NAME_RE.test(name)) {
+            return `Bundle contains a module with an invalid name: ${JSON.stringify(name)}`;
+        }
+        if (name === 'scene' || SHIPPED_BUILT_IN_MODULES.includes(name)) {
+            return `Bundle tries to replace the built-in module '${name}'`;
+        }
+        if (seen.has(name)) return `Bundle lists module '${name}' more than once`;
+        seen.add(name);
+        const file = mod.file === undefined ? `modules/${name}.cumod` : mod.file;
+        if (typeof file !== 'string') return `Bundled module '${name}' has an invalid file path`;
+        const resolved = path.resolve(root, file);
+        if (!resolved.startsWith(root + path.sep)) {
+            return `Bundled module '${name}' points outside the project`;
+        }
+    }
+    return null;
+}
+
 module.exports = {
+    SHIPPED_BUILT_IN_MODULES,
+    MODULE_NAME_RE,
+    validateCustomModules,
     createCuproj,
     parseCuproj,
     verifyCuproj,
