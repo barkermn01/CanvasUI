@@ -1,8 +1,13 @@
 {
   "name": "canvasui-stream-manager",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "CanvasUI Stream Manager - Scene editor and overlay server for streamers",
   "author": "KeatranGaming",
+  "homepage": "https://github.com/barkermn01/CanvasUI",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/barkermn01/CanvasUI.git"
+  },
   "main": "src/main/main.js",
   "scripts": {
     "prestart": "node -e \"const f='buildnumber.json';const d=JSON.parse(require('fs').readFileSync(f));d.build++;require('fs').writeFileSync(f,JSON.stringify(d,null,2)+'\\n')\"",

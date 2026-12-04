@@ -15,6 +15,9 @@ SirHeck.config.js
 # Media uploads (user content)
 www/media/*
 !www/media/.gitkeep
+# Project auto-backups and exported bundles (contain full config + media)
+www/backups/
+*.cuproj
 
 # Build output
 editor/dist/

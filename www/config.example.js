@@ -1,4 +1,11 @@
 const Config = {
+    // Project name (shown in the editor and used as the default export filename)
+    Name: "",
+
+    // Overlay canvas dimensions
+    CanvasWidth: 1920,
+    CanvasHeight: 1080,
+
     // Streamer.bot WebSocket connection settings
     StreamerBot: {
         host: "127.0.0.1",
@@ -10,39 +17,39 @@ const Config = {
     ChannelName: "YourChannelName",
     TwitchID: "YourTwitchID",
 
-    // Modules are rendered in order of top to bottom
+    // Modules are rendered in order of top to bottom ("scene" must stay last)
     Modules: [
-        "emote",
         "chat",
+        "emote",
         "audiovisualiser",
+        "webcam",
+        "image",
+        "video",
+        "pngtuber",
+        "steeringwheel",
+        "gamepaddpad",
+        "gamepadbuttons",
+        "clock",
+        "spritesheet",
+        "viewercount",
+        "alert",
+        "goalbar",
+        "countdown",
+        "bitcollector",
+        "eventticker",
+        "hypetrain",
+        "poll",
+        "shoutout",
         "scene"
     ],
 
-    // Scene system (optional - remove "scene" from Modules if not using)
-    DefaultScene: "Gaming",
+    // Scene system — a single empty Default scene (blank slate)
+    DefaultScene: "Default",
     Scenes: {
-        "Gaming": {
-            obsScene: "Gaming",
+        "Default": {
+            obsScene: "",
             transition: { type: "fade", duration: 0.5 },
-            modules: {
-                emote: { _type: "emote", area: { x: 0, y: 0, width: 1920, height: 1080 } },
-                chat: { _type: "chat", area: { x: 0, y: 648, width: 576, height: 432 } },
-                audiovisualiser: { _type: "audiovisualiser", area: { x: 0, y: 0, width: 1920, height: 80 } }
-            }
-        },
-        "JustChatting": {
-            obsScene: "Just Chatting",
-            transition: { type: "fade", duration: 0.5 },
-            modules: {
-                chat: { _type: "chat", area: { x: 0, y: 0, width: 1920, height: 1080 } }
-            }
-        },
-        "BRB": {
-            obsScene: "Be Right Back",
-            transition: { type: "fade", duration: 1 },
-            modules: {
-                audiovisualiser: { _type: "audiovisualiser", area: { x: 0, y: 432, width: 1920, height: 216 } }
-            }
+            modules: {}
         }
     },
 
@@ -144,34 +151,5 @@ const Config = {
             italics: true,
             bold: true
         }
-    },
-
-    // Webcam settings
-    webcam: {
-        device: "",
-        mirror: false,
-        mask: "none",
-        borderRadius: "0",
-        chromaKey: false,
-        chromaKeyColor: "#00ff00",
-        chromaKeySimilarity: 0.4,
-        chromaKeySmoothness: 0.08,
-        chromaKeySpill: 0.1
-    },
-
-    // PNGTuber settings
-    pngtuber: {
-        device: "",
-        threshold: 30,
-        holdTime: 200,
-        frequencyMin: 85,
-        frequencyMax: 300,
-        idleImage: "",
-        talkingImage: "",
-        blinkImage: "",
-        blinkInterval: 4,
-        blinkDuration: 150,
-        bounce: true,
-        bounceAmount: 5
     }
 };

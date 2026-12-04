@@ -63,6 +63,16 @@ function startServer(options = {}) {
                 return;
             }
 
+            // Never serve project backups: they hold the whole config and media. Block the
+            // backups/ folder (case-insensitive for Windows) and any .cuproj file, and answer
+            // 404 so their existence isn't revealed.
+            const relParts = path.relative(webrootPath, filePath).split(path.sep);
+            if (relParts[0].toLowerCase() === 'backups' || path.extname(filePath).toLowerCase() === '.cuproj') {
+                res.writeHead(404, { 'Content-Type': 'text/plain' });
+                res.end('404 Not Found');
+                return;
+            }
+
             try {
                 const content = fs.readFileSync(filePath);
                 res.writeHead(200, { 'Content-Type': getMimeType(filePath) });

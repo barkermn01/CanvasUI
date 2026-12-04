@@ -42,6 +42,18 @@ contextBridge.exposeInMainWorld('api', {
     mediaCreateDir: (name, subPath) => ipcRenderer.invoke('media-create-dir', name, subPath),
     onMediaChanged: (callback) => ipcRenderer.on('media-changed', callback),
 
+    // Project import/export/reset
+    projectExport: (signingOpts) => ipcRenderer.invoke('project-export', signingOpts),
+    projectImport: () => ipcRenderer.invoke('project-import'),
+    projectReset: () => ipcRenderer.invoke('project-reset'),
+    projectBackupNow: () => ipcRenderer.invoke('project-backup-now'),
+    // Returns an unsubscribe function so the renderer can drop the listener on re-render.
+    onProjectProgress: (cb) => {
+        const listener = (event, data) => cb(event, data);
+        ipcRenderer.on('project-progress', listener);
+        return () => ipcRenderer.removeListener('project-progress', listener);
+    },
+
     // Server operations
     serverStart: (options) => ipcRenderer.invoke('server-start', options),
     serverStop: () => ipcRenderer.invoke('server-stop'),
