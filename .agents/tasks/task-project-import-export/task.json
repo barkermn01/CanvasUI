@@ -1,7 +1,0 @@
-{
-  "task_id": "task-project-import-export",
-  "task_description": "Add a signed .cuproj project bundle format with Export / Import / Reset operations to CanvasUI, surfaced in a new Project tab of the editor Settings system. Reuses the existing Ed25519 .cumod signing chain (cumod.js) and the platform-aware path resolvers in main.js. Includes the config.example.js blank-slate audit, a standalone node round-trip verification script, and .kiro steering doc updates. Implements the user-approved design in .agents/tasks/design.md exactly (DP-1..DP-7).",
-  "status": "pending",
-  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
-  "blocked_reason": null
-}
