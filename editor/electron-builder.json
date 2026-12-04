@@ -35,15 +35,24 @@
         "executableName": "canvasui"
     },
     "mac": {
-        "target": ["dmg"],
+        "target": [
+            {
+                "target": "dmg",
+                "arch": ["x64", "arm64"]
+            }
+        ],
         "icon": "../icon.png",
-        "category": "public.app-category.video"
+        "category": "public.app-category.video",
+        "identity": "-",
+        "artifactName": "CanvasUI-${version}.${env.BUILD_NUMBER}-mac-${arch}.${ext}"
     },
     "linux": {
         "target": ["AppImage", "deb"],
         "icon": "../icon.png",
         "category": "AudioVideo",
-        "executableName": "canvasui"
+        "executableName": "canvasui",
+        "maintainer": "Martin Barker <37368+barkermn01@users.noreply.github.com>",
+        "artifactName": "CanvasUI-${version}.${env.BUILD_NUMBER}-linux-${arch}.${ext}"
     },
     "nsis": {
         "oneClick": false,

@@ -5,9 +5,12 @@
  * 1. Strips personal config (channel name, twitch ID, bot names)
  * 2. Packages the Electron app with electron-builder
  * 3. Includes all www/ files needed for the overlay
- * 4. Creates a Windows installer
- * 
- * Usage: node build.js
+ * 4. Creates the installer for the target platform
+ *
+ * Usage: node build.js [--win|--mac|--linux]
+ *   With no flag, builds for the OS it is running on. macOS and Linux packages must be
+ *   built on those OSes (or in CI); Windows can only build the Windows installer.
+ *   Never publishes — releases are created by .github/workflows/release.yml.
  */
 
 const fs = require('fs');
@@ -18,6 +21,20 @@ const pngToIco = require('png-to-ico').default;
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(__dirname, 'dist');
 const BUILD_WWW = path.join(__dirname, 'build-www');
+
+// Pick the target platform: an explicit flag wins, otherwise the host OS.
+const PLATFORM_FLAGS = { '--win': 'win', '--mac': 'mac', '--linux': 'linux' };
+const HOST_PLATFORM = { win32: 'win', darwin: 'mac', linux: 'linux' }[process.platform];
+const requested = process.argv.slice(2).filter(a => PLATFORM_FLAGS[a]).map(a => PLATFORM_FLAGS[a]);
+if (requested.length > 1) {
+    console.error('❌ Pass only one of --win, --mac or --linux.');
+    process.exit(1);
+}
+const PLATFORM = requested[0] || HOST_PLATFORM;
+if (!PLATFORM) {
+    console.error(`❌ Unsupported host platform "${process.platform}". Pass --win, --mac or --linux.`);
+    process.exit(1);
+}
 
 // Auto-increment build number
 const buildNumberFile = path.join(__dirname, 'buildnumber.json');
@@ -31,7 +48,7 @@ const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 const SEMVER = pkg.version;
 const VERSION = `${SEMVER}.${buildData.build}`;
 
-console.log(`🔨 Building CanvasUI Stream Manager v${VERSION}...\n`);
+console.log(`🔨 Building CanvasUI Stream Manager v${VERSION} for ${PLATFORM}...\n`);
 
 // Step 0.5: Clean old dist
 console.log('🧹 Cleaning old build files...');
@@ -39,16 +56,19 @@ if (fs.existsSync(DIST)) {
     fs.rmSync(DIST, { recursive: true });
 }
 
-// Step 0: Convert icon.png to icon.ico
-console.log('🎨 Converting icon...');
+// Step 0: Convert icon.png to icon.ico (only the Windows NSIS installer uses the .ico;
+// electron-builder makes the macOS/Linux icons from icon.png itself)
 const iconPng = path.join(ROOT, 'icon.png');
 const iconIco = path.join(__dirname, 'icon.ico');
 
 async function build() {
 
-const pngBuf = fs.readFileSync(iconPng);
-const icoBuf = await pngToIco(pngBuf);
-fs.writeFileSync(iconIco, icoBuf);
+if (PLATFORM === 'win') {
+    console.log('🎨 Converting icon...');
+    const pngBuf = fs.readFileSync(iconPng);
+    const icoBuf = await pngToIco(pngBuf);
+    fs.writeFileSync(iconIco, icoBuf);
+}
 
 // Step 1: Use the example config for distribution
 console.log('📝 Creating release config...');
@@ -77,7 +97,8 @@ try {
     console.error('⚠️  .cumod generation failed (modules will show as Unverified):', e.message);
 }
 
-copyDirSync(path.join(ROOT, 'www'), BUILD_WWW, ['media']);
+// media/ ships as an empty folder; backups/ (local .cuproj auto-backups) never ships
+copyDirSync(path.join(ROOT, 'www'), BUILD_WWW, ['media'], ['backups']);
 
 // Write the cleaned config
 fs.writeFileSync(path.join(BUILD_WWW, 'config.js'), releaseConfig, 'utf8');
@@ -101,7 +122,7 @@ console.log('✅ Release files prepared\n');
 // Step 4: Run electron-builder
 console.log('📦 Packaging with electron-builder...');
 try {
-    execSync('npx electron-builder --win --config electron-builder.json', {
+    execSync(`npx electron-builder --${PLATFORM} --config electron-builder.json --publish never`, {
         cwd: __dirname,
         stdio: 'inherit',
         env: { ...process.env, BUILD_NUMBER: String(buildData.build) }
@@ -123,7 +144,8 @@ build().catch(e => { console.error('❌ Build failed:', e.message); process.exit
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function copyDirSync(src, dest, excludeDirs = []) {
+// excludeDirs: created empty (contents not copied). skipDirs: left out entirely.
+function copyDirSync(src, dest, excludeDirs = [], skipDirs = []) {
     fs.mkdirSync(dest, { recursive: true });
     const entries = fs.readdirSync(src, { withFileTypes: true });
 
@@ -132,11 +154,13 @@ function copyDirSync(src, dest, excludeDirs = []) {
         const destPath = path.join(dest, entry.name);
 
         if (entry.isDirectory()) {
-            if (excludeDirs.includes(entry.name)) {
+            if (skipDirs.includes(entry.name)) {
+                continue;
+            } else if (excludeDirs.includes(entry.name)) {
                 // Create the directory but don't copy contents
                 fs.mkdirSync(destPath, { recursive: true });
             } else {
-                copyDirSync(srcPath, destPath, excludeDirs);
+                copyDirSync(srcPath, destPath, excludeDirs, skipDirs);
             }
         } else {
             fs.copyFileSync(srcPath, destPath);
