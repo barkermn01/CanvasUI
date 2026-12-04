@@ -53,7 +53,7 @@ This:
 
 ```
 editor/dist/
-├── CanvasUI Setup 1.5.0.282.exe    # NSIS installer
+├── CanvasUI Setup 1.5.1.282.exe    # NSIS installer
 ├── win-unpacked/                     # Unpacked app (for testing without installing)
 └── builder-effective-config.yaml     # Build config used
 ```

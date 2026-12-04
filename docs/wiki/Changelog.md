@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.5.0 — Share Your Setup
+## v1.5.1 — Share Your Setup
 
 ### New: Project Import / Export / Reset
 - New **Project** tab in Settings with Export, Import, Backup Now and Reset to Blank
@@ -13,6 +13,25 @@
 - Reset to Blank (with a confirm prompt) clears media and custom modules and restores a blank config with all built-in modules enabled
 - Automatic `.cuproj` backup before every import and reset (last 10 kept in `backups/`); backups are never served to OBS
 - Imports from a newer CanvasUI that use modules this version doesn't have are refused with a clear message
+- A custom module that was copied in by hand (with no `.cumod` package) is named in the error, with steps to fix it
+
+### Editor
+- Rotate modules with a drag handle (15° snap, hold Shift for free rotation)
+- Crop modules with a dedicated crop mode, context menu and crop handles
+- Raw CSS mode toggle and an explicit Save button in CSS editor sections
+- Active scene persists across overlay reloads
+
+### macOS and Linux Installers
+- Releases now include macOS (Intel and Apple Silicon `.dmg`) and Linux (`.AppImage` and `.deb`) builds alongside the Windows installer, built automatically on GitHub Actions
+- macOS builds are not notarised yet: the first time, right-click the app and choose **Open**, or allow it in System Settings → Privacy & Security
+- Built-in modules in every build are signed `.cumod` packages
+
+### Fixes
+- The copied OBS URL now includes `ENABLE_OBS_WEBSOCKET_DEBUG=1`, which OBS needs to allow the overlay's WebSocket connections
+- Chat message box borders no longer clip at area edges
+- Removed a stale `testmod` entry from `modules.json`
+
+## v1.5.0 — Stream Events
 
 ### 11 New Modules
 - Alert, Bit Collector, Clock, Countdown Timer, Event Ticker, Goal Bar, Hype Train, Poll Display, Shoutout Card, Spritesheet, Viewer Count
@@ -23,22 +42,15 @@
 - Corrected event field names for gift subs, hype trains, shoutouts and polls from live testing
 
 ### Editor
-- Rotate modules with a drag handle (15° snap, hold Shift for free rotation)
-- Crop modules with a dedicated crop mode, context menu and crop handles
 - Palette mini mode, module icon images, hide labels; grid-only palette layout
-- Color picker supports RGBA; new `gamepadDevice` and `gamepadButton` property types
-- Raw CSS mode toggle and an explicit Save button in CSS editor sections
+- Color picker supports RGBA; new `gamepadButton` property type
 - Faster canvas rendering — no full rebuild on settings or selection changes
-- Active scene persists across overlay reloads
 
 ### Fixes
-- The copied OBS URL now includes `ENABLE_OBS_WEBSOCKET_DEBUG=1`, which OBS needs to allow the overlay's WebSocket connections
-- Chat message box borders no longer clip at area edges
 - Poll auto-hides when it ends; hype train progress calculated correctly
 - Shoutouts use the correct Streamer.bot fields and no longer duplicate
 - Custom action messages take priority over native events; ticker auto-scales
 - UTF-8 charset fix; built-in module list is detected dynamically
-- Removed a stale `testmod` entry from `modules.json`
 
 ## v1.4.2
 
