@@ -47,7 +47,12 @@ contextBridge.exposeInMainWorld('api', {
     projectImport: () => ipcRenderer.invoke('project-import'),
     projectReset: () => ipcRenderer.invoke('project-reset'),
     projectBackupNow: () => ipcRenderer.invoke('project-backup-now'),
-    onProjectProgress: (cb) => ipcRenderer.on('project-progress', cb),
+    // Returns an unsubscribe function so the renderer can drop the listener on re-render.
+    onProjectProgress: (cb) => {
+        const listener = (event, data) => cb(event, data);
+        ipcRenderer.on('project-progress', listener);
+        return () => ipcRenderer.removeListener('project-progress', listener);
+    },
 
     // Server operations
     serverStart: (options) => ipcRenderer.invoke('server-start', options),

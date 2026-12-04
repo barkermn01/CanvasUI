@@ -1050,6 +1050,22 @@ function readProjectConfig() {
     }
 }
 
+// Parse an UNTRUSTED config.js (e.g. one staged from an imported bundle) without executing
+// it: the editor always saves `const Config = <JSON>`, so JSON.parse is enough. Returns
+// null if the file is missing or not plain JSON, so callers can fail closed.
+function readConfigAsJson(configPath) {
+    try {
+        if (!fs.existsSync(configPath)) return null;
+        const content = fs.readFileSync(configPath, 'utf8');
+        const match = content.match(/const\s+Config\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+        if (!match) return null;
+        const parsed = JSON.parse(match[1]);
+        return (parsed && typeof parsed === 'object') ? parsed : null;
+    } catch (e) {
+        return null;
+    }
+}
+
 // Derive the de-duplicated set of module type ids the config uses: every scene-referenced
 // _type (fallback: instance key minus a trailing _<n>) plus every config.Modules entry.
 // "scene" is always included.
@@ -1172,12 +1188,24 @@ async function packProject({ destPath, signingOpts }) {
             continue;
         }
 
-        // Custom module: MUST have a stored .cumod to be exported losslessly (DP-5).
+        // Referenced by the config but not installed at all: the overlay already skips it, so
+        // there is nothing to bundle. Warn and leave it out of requiredModules so the bundle
+        // still imports cleanly elsewhere.
+        if (!customByName.has(name)) {
+            warnings.push(`Module '${name}' is listed in your config but is not installed, so it was left out`);
+            continue;
+        }
+
+        // Custom module: MUST have a stored .cumod to be exported losslessly (DP-5). A stored
+        // package only exists when the module was installed from a .cumod; a hand-copied
+        // folder has none, so say exactly how to fix it.
         const cumodPath = path.join(packagesDir, `${name}.cumod`);
         if (!fs.existsSync(cumodPath)) {
             return {
                 success: false,
-                error: `Custom module '${name}' has no signed package and cannot be exported; reinstall it from its .cumod`
+                error: `Custom module '${name}' was added by copying its folder, so it has no stored .cumod package and can't be included. `
+                    + `To fix this, go to Settings → Modules, export '${name}' as a .cumod and install that file, `
+                    + `or remove '${name}' from your scenes and module list.`
             };
         }
 
@@ -1617,7 +1645,7 @@ ipcMain.handle('project-import', async () => {
         }
 
         // Dependency check (cross-version), before any dialog or mutation.
-        const depError = checkProjectDependencies(manifest);
+        const depError = checkProjectDependencies(manifest, path.join(stagingDir, 'config.js'));
         if (depError) {
             return { success: false, error: depError };
         }
@@ -1707,11 +1735,20 @@ ipcMain.handle('project-import', async () => {
 
 // Dependency check: every custom required module must be bundled; every builtin required
 // module (incl. scene) must exist in this app's BUILT_IN_MODULES. Returns an error string or
-// null. Reconstructs requiredModules from the bundled config if the manifest lacks it.
-function checkProjectDependencies(manifest) {
+// null. If the manifest lacks requiredModules (older or hand-built bundle), the list is
+// rebuilt from the bundled config at stagedConfigPath; if that config can't be read
+// safely, the import fails closed rather than skipping the check.
+function checkProjectDependencies(manifest, stagedConfigPath) {
     let required = manifest.requiredModules;
     if (!Array.isArray(required)) {
-        required = [];
+        const stagedConfig = stagedConfigPath ? readConfigAsJson(stagedConfigPath) : null;
+        if (!stagedConfig) {
+            return 'This project does not list the modules it needs, and its config could not be read to work them out, so it cannot be imported safely.';
+        }
+        required = [...deriveUsedModules(stagedConfig)].map(name => ({
+            name,
+            kind: (BUILT_IN_MODULES.includes(name) || name === 'scene') ? 'builtin' : 'custom'
+        }));
     }
 
     const bundledCustom = new Set((manifest.customModules || []).map(m => m.name));

@@ -4,6 +4,7 @@ class SettingsPanel {
     #activeTab = 'general';
     #adminMode = false;
     #schemas = {}; // Cached schemas from module registry
+    #unsubProjectProgress = null; // Removes the Project tab's progress listener on re-render
 
     constructor() {
         this.#adminMode = EditorPrefs.getAdminMode();
@@ -1146,8 +1147,10 @@ class SettingsPanel {
             }
         });
 
-        // Progress events from the main process (phase text)
-        window.api.onProjectProgress((event, data) => {
+        // Progress events from the main process (phase text). Drop the listener from any
+        // previous render first so they don't pile up each time the tab is opened.
+        if (this.#unsubProjectProgress) this.#unsubProjectProgress();
+        this.#unsubProjectProgress = window.api.onProjectProgress((event, data) => {
             if (data && data.message) setStatus(data.message);
         });
 
