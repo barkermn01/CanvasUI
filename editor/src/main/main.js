@@ -1193,6 +1193,22 @@ async function packProject({ destPath, signingOpts }) {
         bundledCumods.push({ name, srcPath: cumodPath, zipFile });
     }
 
+    // DP-5: also bundle installed custom modules that the config does not use, so a
+    // round-trip import does not drop them as orphans. Unused ones lacking a .cumod are
+    // skipped with a warning (they cannot be exported losslessly).
+    for (const mod of customInstalled) {
+        if (used.has(mod.name) || BUILT_IN_MODULES.includes(mod.name) || mod.name === 'scene') continue;
+        const cumodPath = path.join(packagesDir, `${mod.name}.cumod`);
+        if (!fs.existsSync(cumodPath)) {
+            warnings.push(`Unused custom module '${mod.name}' has no signed package and was not bundled`);
+            continue;
+        }
+        const zipFile = `modules/${mod.name}.cumod`;
+        const version = (mod.info && mod.info.version) || '0.0.0';
+        customModules.push({ name: mod.name, version, file: zipFile });
+        bundledCumods.push({ name: mod.name, srcPath: cumodPath, zipFile });
+    }
+
     // Walk media tree.
     sendProjectProgress('packing', 'Collecting media…');
     let mediaFiles = [];
@@ -1363,7 +1379,14 @@ function applyProject(stagingDir, manifest, backupPath) {
             mediaMovedAside = true;
         }
         if (fs.existsSync(stagedMedia)) {
-            fs.renameSync(stagedMedia, mediaDir);
+            try {
+                fs.renameSync(stagedMedia, mediaDir);
+            } catch (e) {
+                // Staging (os.tmpdir) may be on another volume: copy instead of rename.
+                if (e.code !== 'EXDEV') throw e;
+                fs.cpSync(stagedMedia, mediaDir, { recursive: true });
+                fs.rmSync(stagedMedia, { recursive: true, force: true });
+            }
         } else {
             fs.mkdirSync(mediaDir, { recursive: true });
         }
