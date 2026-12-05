@@ -1,14 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Settings Defaults with Per-Instance Overrides
-- Settings now provides the defaults, and each module instance can override them in the Properties panel. Overridden fields get a **↺** button to go back to the Settings default; fields without one follow Settings
-- Audio Visualiser: the device, direction, mirroring, bar width and bar spacing set in Properties now apply in OBS (previously only the editor preview used them)
-- Audio Visualiser: visualisers can listen to different audio devices at the same time; each device is opened once
-- New audio visualisers start on the Settings defaults instead of fixed values
-- Changing Settings updates the canvas preview of every module straight away
-
 ## v1.5.1 — Share Your Setup
 
 ### New: Project Import / Export / Reset
@@ -29,6 +20,13 @@
 - Crop modules with a dedicated crop mode, context menu and crop handles
 - Raw CSS mode toggle and an explicit Save button in CSS editor sections
 - Active scene persists across overlay reloads
+
+### Settings Defaults with Per-Instance Overrides
+- Settings now provides the defaults, and each module instance can override them in the Properties panel. Overridden fields get a **↺** button to go back to the Settings default; fields without one follow Settings
+- Audio Visualiser: the device, direction, mirroring, bar width and bar spacing set in Properties now apply in OBS (previously only the editor preview used them)
+- Audio Visualiser: visualisers can listen to different audio devices at the same time; each device is opened once
+- New audio visualisers start on the Settings defaults instead of fixed values
+- Changing Settings updates the canvas preview of every module straight away
 
 ### macOS and Linux Installers
 - Releases now include macOS (Intel and Apple Silicon `.dmg`) and Linux (`.AppImage` and `.deb`) builds alongside the Windows installer, built automatically on GitHub Actions
