@@ -27,12 +27,11 @@ npm run dev
 ```
 
 This:
-- Increments the build number
 - Opens the app with the window frame visible
 - Opens DevTools (detached)
 - Loads config from `../www/config.js`
 
-`npm start` runs the app the way it ships (frameless, no DevTools), and also increments the build number.
+`npm start` runs the app the way it ships (frameless, no DevTools).
 
 ## Building the Installer
 
@@ -44,7 +43,7 @@ npm run build
 This builds for the OS you're running on. To choose a target, run `node build.js --win`, `--mac` or `--linux`. macOS and Linux packages must be built on those systems (or by the release workflow below).
 
 The build:
-- Increments the build number
+- Uses `BUILD_NUMBER` from the environment as the build number, or `0` if it isn't set (see Version Numbering)
 - Converts `icon.png` to `.ico` (Windows only)
 - Signs the built-in modules as `.cumod` packages with `tools/build-cumods.js` (needs `tools/ca.key`; without it the modules ship as Unverified)
 - Copies `www/` (with an empty `media/`, and without `backups/`) and uses `config.example.js` as the shipped config, so no personal settings are included
@@ -55,11 +54,11 @@ The build:
 
 ```
 editor/dist/
-├── CanvasUI Setup 1.5.1.284.exe                 # Windows NSIS installer
-├── CanvasUI-1.5.1.284-mac-arm64.dmg             # macOS (Apple Silicon)
-├── CanvasUI-1.5.1.284-mac-x64.dmg               # macOS (Intel)
-├── CanvasUI-1.5.1.284-linux-<arch>.AppImage     # Linux
-├── CanvasUI-1.5.1.284-linux-<arch>.deb          # Linux (Debian/Ubuntu)
+├── CanvasUI Setup 1.5.1.0.exe                 # Windows NSIS installer
+├── CanvasUI-1.5.1.0-mac-arm64.dmg             # macOS (Apple Silicon)
+├── CanvasUI-1.5.1.0-mac-x64.dmg               # macOS (Intel)
+├── CanvasUI-1.5.1.0-linux-<arch>.AppImage     # Linux
+├── CanvasUI-1.5.1.0-linux-<arch>.deb          # Linux (Debian/Ubuntu)
 └── win-unpacked/ (or mac-arm64/, linux-unpacked/) # Unpacked app, for testing without installing
 ```
 
@@ -72,6 +71,7 @@ You only get the files for the platform you built. Installers aren't code-signed
 - **Push a version tag** (e.g. `1.5.1`, `v1.5.1`, or `1.5.1-b2` for a pre-release) to build everything and create a **draft release** with all installers and `StreamerBot-Import.txt`. The tag must match `editor/package.json`'s version.
 - The release title and notes come from that version's entry in `docs/wiki/Changelog.md` (`node tools/changelog-section.js 1.5.1` previews them). With no entry, the draft is created with empty notes.
 - **Run it manually** from the Actions tab to just build and download the installers.
+- The build number is the run number plus the `BUILD_NUMBER_OFFSET` repository variable, so the same tag rebuilt later gets a new build number.
 - Built-in modules are signed with the CA key from the `CANVASUI_CA_KEY` repository secret. `tools/check-ca-key.js` stops the build if the key doesn't match `tools/ca.json`.
 
 Review the draft release, then publish it.
@@ -81,7 +81,10 @@ Review the draft release, then publish it.
 Format: `MAJOR.MINOR.PATCH.BUILD`
 
 - Major/Minor/Patch: Set in `editor/package.json`'s `version` field
-- Build: Auto-incremented in `editor/buildnumber.json` on every `npm run dev`, `npm start` and `npm run build`
+- Build: set by the release workflow as its run number plus the `BUILD_NUMBER_OFFSET` repository variable (Settings → Secrets and variables → Actions → Variables). Every platform in a release gets the same number, and re-running a failed job keeps it.
+- Local builds are build `0` unless you set one yourself, e.g. `BUILD_NUMBER=300 npm run build` (PowerShell: `$env:BUILD_NUMBER=300; npm run build`)
+
+The build number is written into the packaged app's `package.json` as `buildNumber`, which is where the app reads it (for example, it's recorded in `.cuproj` exports).
 
 ## Admin Mode
 
@@ -163,7 +166,6 @@ CanvasUI/
 │   │           └── help.js         # In-app help panel
 │   ├── build.js                # Build script
 │   ├── screenshot.js           # Automated screenshot capture
-│   ├── buildnumber.json        # Auto-incrementing build counter
 │   ├── electron-builder.json   # Packaging config (Win/Mac/Linux)
 │   ├── .npmrc                  # Project npm settings
 │   └── package.json

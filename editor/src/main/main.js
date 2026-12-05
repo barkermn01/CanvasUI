@@ -1025,14 +1025,14 @@ ipcMain.handle('server-broadcast-raw', (event, data) => {
 
 const os = require('os');
 
-// Read the current build number from editor/buildnumber.json (best-effort).
+// Read the app's build number. Packaged builds carry it in package.json ("buildNumber",
+// written by build.js); running from source has none, so it's 0.
 function getBuildNumber() {
     try {
-        const p = path.resolve(__dirname, '..', '..', 'buildnumber.json');
-        return JSON.parse(fs.readFileSync(p, 'utf8')).build || 0;
-    } catch (e) {
-        return 0;
-    }
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'package.json'), 'utf8'));
+        if (Number.isInteger(pkg.buildNumber)) return pkg.buildNumber;
+    } catch (e) {}
+    return 0;
 }
 
 // Parse config.js at getConfigPath() using the same end-anchored loader regex as

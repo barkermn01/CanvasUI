@@ -54,7 +54,7 @@ const HEADER_OFFSET = MAGIC.length + 1 + 4; // 5 + 1 + 4 = 10
  * @param {Buffer} [opts.zipBuffer] - Inner zip as a buffer (test-only, small fixtures).
  * @param {string} opts.outPath - Destination .cuproj path.
  * @param {string} opts.appVersion - App semver (e.g. "1.5.0").
- * @param {number} opts.buildNumber - Build number from editor/buildnumber.json.
+ * @param {number} opts.buildNumber - The app's build number (0 when running from source).
  * @param {Object} [opts.signingOpts] - null/undefined => unsigned. When present, the same
  *        discriminated shape module-export accepts:
  *          { mode:'key', privateKey:<hex|KeyObject|Buffer>, certificate:<cert JSON> }

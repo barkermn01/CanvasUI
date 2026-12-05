@@ -36,11 +36,18 @@ if (!PLATFORM) {
     process.exit(1);
 }
 
-// Auto-increment build number
-const buildNumberFile = path.join(__dirname, 'buildnumber.json');
-const buildData = JSON.parse(fs.readFileSync(buildNumberFile, 'utf8'));
-buildData.build++;
-fs.writeFileSync(buildNumberFile, JSON.stringify(buildData, null, 2) + '\n', 'utf8');
+// Build number: the release workflow sets BUILD_NUMBER (run number + offset, see
+// .github/workflows/release.yml). Local builds without it are build 0.
+const buildData = { build: 0 };
+if (process.env.BUILD_NUMBER !== undefined && process.env.BUILD_NUMBER !== '') {
+    if (!/^\d+$/.test(process.env.BUILD_NUMBER)) {
+        console.error(`❌ BUILD_NUMBER must be a whole number, got "${process.env.BUILD_NUMBER}".`);
+        process.exit(1);
+    }
+    buildData.build = parseInt(process.env.BUILD_NUMBER, 10);
+} else {
+    console.log('ℹ️  BUILD_NUMBER not set, so this is a local build (build 0). Set BUILD_NUMBER to number it.');
+}
 
 // Update package.json version — read existing version, append build number for display
 const pkgPath = path.join(__dirname, 'package.json');
@@ -120,9 +127,16 @@ fs.writeFileSync(path.join(BUILD_WWW, '..', 'config.json'), JSON.stringify(serve
 console.log('✅ Release files prepared\n');
 
 // Step 4: Run electron-builder
+// The build number is written into the packaged package.json as "buildNumber" via
+// extraMetadata, so the installed app knows it. That goes in a temporary copy of the
+// config, removed afterwards.
 console.log('📦 Packaging with electron-builder...');
+const builderConfig = JSON.parse(fs.readFileSync(path.join(__dirname, 'electron-builder.json'), 'utf8'));
+builderConfig.extraMetadata = { ...(builderConfig.extraMetadata || {}), buildNumber: buildData.build };
+const generatedConfig = path.join(__dirname, 'electron-builder.generated.json');
+fs.writeFileSync(generatedConfig, JSON.stringify(builderConfig, null, 4), 'utf8');
 try {
-    execSync(`npx electron-builder --${PLATFORM} --config electron-builder.json --publish never`, {
+    execSync(`npx electron-builder --${PLATFORM} --config electron-builder.generated.json --publish never`, {
         cwd: __dirname,
         stdio: 'inherit',
         env: { ...process.env, BUILD_NUMBER: String(buildData.build) }
@@ -131,6 +145,8 @@ try {
 } catch (e) {
     console.error('❌ Build failed:', e.message);
     process.exit(1);
+} finally {
+    fs.rmSync(generatedConfig, { force: true });
 }
 
 // Cleanup

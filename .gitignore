@@ -49,3 +49,5 @@ www/modules/.packages/
 tools/ca.key
 *.key
 !package-lock.json
+# Temporary electron-builder config written by editor/build.js
+editor/electron-builder.generated.json

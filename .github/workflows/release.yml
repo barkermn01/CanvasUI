@@ -10,6 +10,9 @@ name: Build Release
 # Built-in modules are signed with the CanvasUI CA key from the CANVASUI_CA_KEY repository
 # secret (the 64-character hex contents of tools/ca.key). Without it the build still works,
 # but the bundled modules show as Unverified.
+#
+# The build number is this workflow's run number plus the BUILD_NUMBER_OFFSET repository
+# variable (local builds are build 0).
 
 on:
   push:
@@ -73,6 +76,28 @@ jobs:
       - name: Install dependencies
         working-directory: editor
         run: npm ci
+
+      # Build number = this workflow's run number + the BUILD_NUMBER_OFFSET repository
+      # variable (Settings → Secrets and variables → Actions → Variables). Every job in a
+      # run gets the same number, and re-running a failed job keeps it.
+      - name: Set build number
+        shell: bash
+        env:
+          OFFSET: ${{ vars.BUILD_NUMBER_OFFSET }}
+        run: |
+          if [ -z "$OFFSET" ]; then
+            echo "::warning::BUILD_NUMBER_OFFSET repository variable is not set; using 0."
+            OFFSET=0
+          fi
+          case "$OFFSET" in
+            ''|*[!0-9]*) echo "::error::BUILD_NUMBER_OFFSET must be a whole number, got '$OFFSET'"; exit 1 ;;
+          esac
+          build=$(( GITHUB_RUN_NUMBER + OFFSET ))
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          echo "Build number: $build (run $GITHUB_RUN_NUMBER + offset $OFFSET)"
+          if [ "${{ matrix.platform }}" = "win" ]; then
+            echo "Build number: **$build** (run $GITHUB_RUN_NUMBER + offset $OFFSET)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Install CA key for module signing
         shell: bash
