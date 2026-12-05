@@ -141,7 +141,9 @@ Modules: ["emote", "chat", "mymodule", "scene"]
 
 The scene module should always be last.
 
-> **Note:** The Module Manager handles steps 4 and 5 automatically when installing from a .zip package. You only need to do this manually if developing a module by dropping files directly into the modules folder.
+> **Note:** The Module Manager handles steps 4 and 5 automatically when installing a `.cumod` (or legacy `.zip`) package. You only need to do this manually if developing a module by dropping files directly into the modules folder.
+>
+> A module that was dropped in by hand has no stored `.cumod`, so it can't be bundled into a project export. Export it from the Module Manager and install that `.cumod` once it's ready to share.
 
 ---
 
@@ -163,6 +165,8 @@ The scene module should always be last.
 | `scripts` | array | No | Dependency scripts to load before entrypoint (e.g. `["chromakey.js"]`) |
 | `properties` | object | No | Per-instance property definitions for the Properties panel |
 | `schema` | object | No | Global settings schema for the Settings panel |
+| `version` | string | No | Your module's version (shown in the Module Manager and stored in its package) |
+| `builtForVersion` | string | No | The CanvasUI version the module was built for |
 
 ---
 
@@ -183,6 +187,8 @@ The `"properties"` field in info.json defines the controls shown in the Properti
 | `media` | Browse button | Opens media panel for file selection |
 | `audioDevice` | Dropdown | Populated with system audio input devices |
 | `cameraDevice` | Dropdown | Populated with system video input devices |
+| `gamepadDevice` | Dropdown | Populated with connected gamepads |
+| `gamepadButton` | Dropdown | Choose a button on the selected gamepad |
 
 ### Property Definition Format
 
@@ -378,22 +384,30 @@ Each module instance in a scene has:
 ```json
 "my_overlay": {
     "_type": "image",
-    "area": { "x": 100, "y": 50, "width": 400, "height": 300 },
+    "area": { "x": 100, "y": 50, "width": 400, "height": 300, "rotation": 0 },
+    "crop": { "top": 0, "right": 0, "bottom": 0, "left": 0 },
+    "visible": true,
     "settings": { "src": "/media/overlay.png", "opacity": 0.8 }
 }
 ```
 
 - `_type` — which module renders this instance
-- `area` — pixel position and size
+- `area` — pixel position and size; optional `rotation` in degrees
+- `crop` — optional; pixels trimmed from each edge
+- `visible` — optional; `false` keeps the instance in the config but skips drawing it
 - `settings` — passed to the module's `draw` function (matches `properties` keys)
+
+The scene system handles rotation and crop for you: it rotates the context around the area's centre and clips to the cropped rectangle before calling your `draw`, which still receives the full, uncropped `area`.
 
 ---
 
 ## Module Packaging
 
-Modules can be distributed as `.zip` packages for installation via the Module Manager (Settings → Modules).
+Modules are distributed as `.cumod` files (a signed wrapper around a zip package, described below) and installed via the Module Manager (Settings → Modules). Plain `.zip` packages are still accepted for installing, but always show as Unverified.
 
 ### Package Format
+
+The zip inside a `.cumod` (or a legacy `.zip` package) contains:
 
 ```
 mymodule.zip
@@ -421,16 +435,19 @@ The `files` array lists every file with its SHA-256 hash. Installation verifies 
 
 ### Creating a Package
 
-Use **📤 Export** in Settings → Modules to package any installed custom module. It generates the manifest with correct hashes automatically.
+Use **📤 Export** in Settings → Modules to package any installed custom module as a `.cumod`. It generates the manifest with correct hashes automatically, and can sign it (see below).
 
 ### Installing a Package
 
 Use **📦 Install Module** in Settings → Modules. The installer:
-1. Extracts and validates the manifest
-2. Verifies SHA-256 hash of every file
-3. Copies to `www/modules/{name}/`
-4. Updates `modules.json` and `Config.Modules`
-5. Refreshes the module registry (no restart needed)
+1. Verifies the `.cumod` signature, if it has one
+2. Extracts and validates the manifest
+3. Verifies SHA-256 hash of every file
+4. Copies to `www/modules/{name}/` and keeps the `.cumod` in `www/modules/.packages/`
+5. Updates `modules.json` and `Config.Modules`
+6. Refreshes the module registry (no restart needed)
+
+Keeping the `.cumod` is what lets the module be bundled into a project export later.
 
 ---
 
@@ -610,6 +627,23 @@ Generates `.cumod` packages in `www/modules/.packages/` for all built-in modules
 
 ---
 
+## Project Bundles (.cuproj)
+
+A `.cuproj` is a whole setup in one file, made with **Settings → Project → Export Project**. It uses the same envelope as `.cumod` (magic `CUPRJ` instead of `CUMOD`) around a zip containing:
+
+```
+manifest.json          # Format version, app version, modules used, media list, and a SHA-256 hash for every file
+config.js
+media/**               # All media
+modules/<name>.cumod   # Each custom module, as its signed package (built-ins are never bundled)
+```
+
+On import, CanvasUI checks the bundle's signature (signed exports use the same developer certificate as `.cumod` signing; unsigned ones are allowed after an "Unverified Project" warning), checks every file against its hash, rejects any file not listed in the manifest, verifies each bundled `.cumod`, and refuses projects that need a built-in module this version doesn't have. Only then does it back up the current setup and swap in the new one.
+
+Tampered or revoked bundles, and bundles containing a tampered or revoked module, are always rejected.
+
+---
+
 ## WebSocket Message Format
 
 Messages from Streamer.bot arrive via `wsclient.js` and are routed by module name:
@@ -743,7 +777,9 @@ Use the 📡 WebSocket Admin tool in the editor to test messages.
 | `www/modules/{name}/{entrypoint}` | Module code |
 | `www/modules/{name}/{scripts[]}` | Dependency scripts (loaded before entrypoint) |
 | `www/modules/global.info.json` | Schema for root config fields |
+| `www/modules/.packages/` | Signed `.cumod` packages for built-in and installed modules |
 | `www/media/` | User-uploaded media (gitignored) |
+| `www/backups/` | Automatic `.cuproj` backups, last 10 kept (gitignored, never served) |
 | `editor/src/main/` | Electron main process |
 | `www/lib/` | Shared libraries (wsclient, livereload, etc.) |
 

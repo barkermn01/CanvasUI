@@ -1,48 +1,51 @@
 # Audio Visualiser
 
-The audio visualiser renders frequency bars from a microphone/audio input in real-time.
+The audio visualiser renders frequency bars from a microphone or other audio input in real time.
 
 ## How It Works
 
-The visualiser captures audio from a specific device via the browser's Web Audio API. It needs:
-1. A microphone/audio device specified in the OBS Browser Source URL
-2. Microphone permission granted in the browser source
+The visualiser captures audio from one input device using the browser's Web Audio API. It needs:
+1. The name of the audio device to listen to
+2. Audio permission in the OBS Browser Source (`allowaudio=true` in the URL)
 
 ## Setup
 
-### 1. Configure in the Editor
+### 1. Choose the Audio Device
 
-Go to **Settings → Audio Visualiser** and set the `device` property to your audio device name (e.g. "Audience Mix (BEACN Mic)", "Stereo Mix", or "CABLE Output").
+Go to **Settings → Audio Visualiser** and pick your device from the **Audio Device** dropdown (for example "Stereo Mix", "CABLE Output", or your interface's output), then save.
 
-You can also set this in the config directly:
+This is saved as `device` in the shared Audio Visualiser settings in `config.js`:
 
 ```javascript
 AudioVisualiser: {
-    device: "Audience Mix (BEACN Mic)",  // Your audio capture device
+    device: "Audience Mix (BEACN Mic)",  // Your audio capture device, exactly as the system names it
     ...
 }
 ```
 
-### 2. OBS Browser Source URL
-
-Your OBS Browser Source URL must include `?allowaudio=true` to grant microphone permissions:
+You can also choose the device in the OBS URL instead, with the `microphone` parameter. This is only used when no device is set in Settings:
 
 ```
-http://127.0.0.1:31589?allowaudio=true
+http://127.0.0.1:31589?allowaudio=true&ENABLE_OBS_WEBSOCKET_DEBUG=1&microphone=Stereo%20Mix
 ```
 
-The audio device is read from the config — no need to put it in the URL.
-
-### 3. OBS Browser Source Settings
-
-- Set the URL to `http://127.0.0.1:31589?allowaudio=true`
-- Width: 1920, Height: 1080 (or your resolution)
-- The first time, you may need to interact with the page to grant microphone access. Open the URL in a regular browser first and allow the microphone.
+> Set the device in **Settings**, not in the Properties panel. The Audio Device field in Properties only affects the editor preview.
 
 <!-- SCREENSHOT: Settings Audio Visualiser tab showing device property -->
-![Audio Device Selection](../screenshots/audio-device-select.png)
+![Audio Device Selection](https://raw.githubusercontent.com/barkermn01/CanvasUI/main/docs/screenshots/audio-device-select.png)
+
+### 2. OBS Browser Source
+
+- Use the URL copied from the editor (click the server status in the toolbar, or **Settings → Server → 📋**). It already includes `allowaudio=true`, which grants audio access:
+  ```
+  http://127.0.0.1:31589?allowaudio=true&ENABLE_OBS_WEBSOCKET_DEBUG=1
+  ```
+- Width: 1920, Height: 1080 (or your resolution)
+- The first time, you may need to grant audio access. Open the URL in a regular browser first and allow the microphone.
 
 ## Configuration
+
+All of these are set in **Settings → Audio Visualiser** and shared by every visualiser on every scene. The Direction, Mirrored, Bar Width and Bar Spacing fields in the Properties panel only change the editor preview, not the overlay in OBS.
 
 ### Direction
 
@@ -99,27 +102,17 @@ colors: {
 Use the **Gradient Editor** in Settings → Audio Visualiser to design gradients visually.
 
 <!-- SCREENSHOT: Gradient editor overlay with color stops and live preview bar -->
-![Gradient Editor](../screenshots/gradient-editor.png)
+![Gradient Editor](https://raw.githubusercontent.com/barkermn01/CanvasUI/main/docs/screenshots/gradient-editor.png)
 
-### Area Positioning
+### Position and Size
 
-```javascript
-area: {
-    left: "0",
-    right: "0",
-    top: "0",
-    bottom: null,
-    height: "80px"
-}
-```
-
-Supports pixels (`"80px"`) and percentages (`"50%"`).
+Place and size the visualiser like any other module: drag it on the canvas, or type its X, Y, Width and Height in the Properties panel.
 
 ## Troubleshooting
 
 ### No bars showing
-- Check that `Config.AudioVisualiser.device` matches your audio device name exactly
-- Make sure the OBS URL includes `?allowaudio=true`
+- Check the **Audio Device** in **Settings → Audio Visualiser** (or the `microphone` URL parameter) matches your audio device name exactly
+- Make sure the OBS URL includes `allowaudio=true`
 - Make sure microphone permission is granted
 - Verify audio is actually playing through that device
 

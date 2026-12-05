@@ -1,20 +1,29 @@
 # Configuration
 
-All settings are stored in `www/config.js`. You can edit them visually in the editor (Settings → each tab) or manually in the file.
+Your setup is stored in `config.js` in your CanvasUI data folder (`www/config.js` when running from source). You can edit almost everything visually in the editor, and the file is plain JavaScript if you'd rather edit it by hand.
+
+There are two kinds of settings:
+
+- **Global settings** live in `config.js` and are edited in **Settings** (⚙️). They apply to the whole overlay, or to every instance of a module (for example, all chat boxes share one style).
+- **Per-instance settings** belong to one module on one scene, such as a webcam's device or an image's source. They're edited in the **Properties** panel and saved inside that scene's entry in `Scenes`.
+
+A new install (and **Settings → Project → Reset to Blank**) starts from `config.example.js`: one empty `Default` scene with every built-in module enabled.
 
 ## Config Structure
 
 ```javascript
 const Config = {
-    Name: "My Stream",              // Project name (shown in editor title)
+    Name: "My Stream",              // Project name (shown in the editor, default export filename)
+    CanvasWidth: 1920,              // Overlay resolution
+    CanvasHeight: 1080,
     StreamerBot: { ... },           // WebSocket connection
     ChannelName: "YourChannel",     // Twitch channel name
     TwitchID: "123456",             // Twitch user ID
-    Modules: [...],                 // Which modules to load
-    Bots: [...],                    // Bot usernames to hide from chat
-    DefaultScene: "Gaming",         // Scene to show on startup
+    Modules: [...],                 // Which modules to load ("scene" must stay last)
+    DefaultScene: "Default",        // Scene to show on startup
     Scenes: { ... },                // Scene definitions
-    AudioVisualiser: { ... },       // Visualiser settings
+    Bots: [...],                    // Bot usernames to hide from chat
+    AudioVisualiser: { ... },       // Audio visualiser shared settings
     emote: { ... },                 // Emote animation settings
     chat: { ... }                   // Chat display settings
 }
@@ -30,37 +39,63 @@ StreamerBot: {
 }
 ```
 
+## Modules
+
+Lists the modules the overlay loads. New installs enable every built-in module; adding a module to a scene in the editor also adds it here. `"scene"` must always be last.
+
+```javascript
+Modules: ["chat", "emote", "audiovisualiser", "webcam", "image", /* ... */ "scene"]
+```
+
 ## Scenes
 
-Each scene maps to an OBS scene and defines which modules are visible and where:
+Each scene maps to an OBS scene and lists the module instances placed on it, in draw order (first is drawn at the back):
 
 ```javascript
 Scenes: {
     "Gaming": {
-        obsScene: "Gaming",                    // OBS scene name that triggers this
+        obsScene: "Gaming",                         // OBS scene name that switches to this layout
         transition: { type: "fade", duration: 0.5 },
         modules: {
-            emote: { area: { x: 0, y: 0, width: 1920, height: 1080 } },
-            chat: { area: { x: 0, y: 648, width: 576, height: 432 } },
-            audiovisualiser: { area: { x: 0, y: 0, width: 1920, height: 80 } }
+            chat: {
+                _type: "chat",
+                area: { x: 0, y: 648, width: 576, height: 432 }
+            },
+            webcam_1: {
+                _type: "webcam",
+                area: { x: 1440, y: 700, width: 480, height: 360, rotation: 0 },
+                crop: { top: 0, right: 0, bottom: 0, left: 0 },
+                visible: true,
+                settings: { device: "OBS Virtual Camera", mirror: true, mask: "rounded" }
+            }
         }
     }
 }
 ```
 
+| Field | Description |
+|-------|-------------|
+| `_type` | Which module renders this instance |
+| `area` | Position and size in pixels; `rotation` is in degrees |
+| `crop` | Optional; pixels trimmed from each edge |
+| `visible` | Optional; `false` keeps the instance in the config without drawing it |
+| `settings` | The instance's per-instance settings (the fields shown in the Properties panel) |
+
+See [[Modules]] for every module's per-instance settings.
+
 ## Audio Visualiser
+
+Shared settings for the audio visualiser, edited in **Settings → Audio Visualiser**. The overlay uses these for every visualiser; the matching fields in the Properties panel only change the editor preview.
 
 ```javascript
 AudioVisualiser: {
+    device: "Stereo Mix",          // Audio input device name (Settings → Audio Visualiser → Audio Device)
     direction: "right-left",       // "left-right", "right-left", "top-down", "bottom-up"
     mirrored: true,                // Bars grow from center outward
     barWidth: 5,                   // Pixel width of each bar
     barHeight: 5,                  // Used for vertical modes
     barSpacing: 2,                 // Gap between bars
     backgroundColor: "transparent",
-    area: {                        // CSS positioning
-        left: "0", right: "0", top: "0", bottom: null, height: "80px"
-    },
     colors: {
         mode: "levels",            // "levels" or "gradient"
         // Level mode:
@@ -79,12 +114,13 @@ AudioVisualiser: {
 }
 ```
 
+See the [[Audio Visualiser]] page for setup.
+
 ## Chat
 
 ```javascript
 chat: {
-    hideBots: true,                // Hide messages from bots
-    hideMessageStartingWith: ["!", "/"],  // Hide messages starting with these chars
+    hideMessageStartingWith: ["!"],   // Hide messages starting with these (e.g. bot commands)
     ExtendedEmotesServices: {
         BTTV: true,                // BetterTTV emotes
         FFZ: true                  // FrankerFaceZ emotes
@@ -97,12 +133,14 @@ chat: {
     },
     ChatBoxes: {
         ShowBadges: true,
+        BadgeSettings: { width: 24, height: 24 },
         UserColon: true,           // Show ":" after username
         NameOnNewLine: false,      // Username on separate line from message
-        hideBots: true,            // Hide messages from bots
-        allowClipping: true,       // Allow messages to overflow (false = hide partial)
+        hideBots: true,            // Hide messages from names in Bots
+        allowClipping: true,       // false = drop messages that don't fully fit
         NewMessages: "below",      // "below" or "above"
         position: "bottom",        // "top" or "bottom"
+        animationType: "fade",     // How new messages appear
         messageStyle: {            // CSS for message text
             "overflow-wrap": "break-word"
         },
@@ -133,43 +171,32 @@ emote: {
 }
 ```
 
-## Webcam
+## Webcam, PNGTuber and Other Modules
+
+Webcam, PNGTuber, image, video, alerts, timers, gamepad displays and the other modules are configured **per instance** in the Properties panel, so each instance can have its own device, images and style. Their settings are saved in that instance's `settings` inside `Scenes`, for example:
 
 ```javascript
-webcam: {
-    device: "XSplit VCam",     // Camera device name (blank = default)
-    mirror: false,             // Flip horizontally
-    mask: "none",              // "none", "circle", "rounded"
-    borderRadius: "0",         // CSS border-radius for "rounded" mask
-    chromaKey: false,          // Enable green screen removal
-    chromaKeyColor: "#00ff00", // Key color to remove
-    chromaKeySimilarity: 0.4,  // How close to key color (0-1)
-    chromaKeySmoothness: 0.08, // Edge softness (0-1)
-    chromaKeySpill: 0.1        // Spill reduction (0-1)
+webcam_1: {
+    _type: "webcam",
+    area: { x: 1440, y: 700, width: 480, height: 360 },
+    settings: {
+        device: "OBS Virtual Camera",  // Camera device name (blank = default)
+        mirror: false,
+        mask: "rounded",               // "none", "circle", "rounded"
+        borderRadius: "16px",
+        chromaKey: true,
+        chromaKeyColor: "#00ff00",
+        chromaKeySimilarity: 0.4,
+        chromaKeySmoothness: 0.08,
+        chromaKeySpill: 0.1
+    }
 }
 ```
 
-## PNGTuber
-
-```javascript
-pngtuber: {
-    device: "",                // Audio input device name
-    threshold: 30,             // Volume level (0-255) to trigger talking
-    holdTime: 200,             // ms to hold talking state after audio drops
-    frequencyMin: 85,          // Lower Hz bound for voice detection
-    frequencyMax: 300,         // Upper Hz bound for voice detection
-    idleImage: "",             // Path to idle PNG (e.g. /media/avatar-idle.png)
-    talkingImage: "",          // Path to talking PNG
-    blinkImage: "",            // Optional blink overlay PNG
-    blinkInterval: 4,          // Seconds between blinks
-    blinkDuration: 150,        // Blink duration in ms
-    bounce: true,              // Bounce animation on talk
-    bounceAmount: 5            // Pixels to bounce
-}
-```
+See [[Modules]] for every module's settings.
 
 ## Type System
 
-Module settings schemas are defined in each module's `info.json` file under the `schema` field. The editor reads these schemas to auto-generate the settings UI. The config file itself contains only data values — no metadata.
+Module settings schemas are defined in each module's `info.json`: `properties` for per-instance settings and `schema` for global settings. The editor reads these to build the Properties panel and Settings tabs. The config file itself contains only values, no metadata.
 
-See [[Modules]] for the info.json format and schema structure.
+See the [[Developer Guide]] for the `info.json` format.

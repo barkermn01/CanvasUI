@@ -10,7 +10,8 @@ Welcome to the CanvasUI Stream Manager wiki — a visual overlay system for stre
 - [[Streamerbot Setup]] — Connecting to Streamer.bot for chat, emotes, and scene switching
 - [[Audio Visualiser]] — Setting up the audio visualiser with OBS
 - [[Modules]] — Available modules and how they work
-- [[Building from Source]] — Developer guide for building the app
+- [[Developer Guide]] — Writing, packaging and signing your own modules
+- [[Building from Source]] — Running and building the app yourself
 - [[Troubleshooting]] — Common issues and fixes
 - [[Changelog]] — Version history and release notes
 
@@ -24,9 +25,11 @@ CanvasUI Stream Manager is a complete overlay solution that includes:
 - **Multi-Scene Support** — Different layouts for Gaming, Just Chatting, BRB, etc.
 - **OBS Integration** — Automatically switches layouts when OBS changes scenes (via Streamer.bot)
 - **Media Library** — Upload and manage images/videos for your overlays
-- **Module System** — Chat, emotes, audio visualiser, webcam, images, videos, and more
+- **20+ Modules** — Chat, emotes, alerts, goal bar, hype train, polls, timers, webcam, gamepad displays and more
+- **Project Import / Export** — Share a complete setup (config, media and modules) as one `.cuproj` file
+- **Signed Modules** — Install and distribute modules as signed `.cumod` packages
 
 ## Getting the App
 
-Download the latest installer from the [Releases page](../../releases), or build from source — see [[Building from Source]].
+Download the latest installer for Windows, macOS or Linux from the [Releases page](https://github.com/barkermn01/CanvasUI/releases), or build from source — see [[Building from Source]].
 
