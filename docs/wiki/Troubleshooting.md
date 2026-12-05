@@ -69,7 +69,7 @@ A backup is saved automatically before every import and reset. The last 10 are i
 
 ### Audio Visualiser blank
 - The OBS URL must include `allowaudio=true` (the copied URL does)
-- The **Audio Device** in **Settings → Audio Visualiser** (not the Properties panel) must exactly match your audio device; see [[Audio Visualiser]]
+- An **Audio Device** must be set (in **Settings → Audio Visualiser**, or overridden on that visualiser in Properties) and exactly match your audio device; see [[Audio Visualiser]]
 - Microphone permission must be granted
 - Audio must be playing through that device
 

@@ -1,26 +1,54 @@
 if (!window.AudioVisualiser) {
 
+// A setting counts as "set" (and overrides the Settings default) unless it's empty.
+function avIsSet(value) {
+    return value !== undefined && value !== null && value !== '' &&
+        !(typeof value === 'number' && Number.isNaN(value));
+}
+
+// Shared defaults from Settings → Audio Visualiser. `Config` is a global const in the
+// overlay and window.Config in the editor, so reach it either way.
+function avSharedConfig() {
+    const cfg = (typeof Config !== 'undefined' && Config) || window.Config || {};
+    return cfg.AudioVisualiser || {};
+}
+
 class AudioVisualiserMain {
     constructor() {
         this.name = "audiovisualiser";
         this.audioContext = null;
-        this.analyser = null;
-        this.dataArray = null;
-        this.mediaStream = null;
-        this.initialized = false;
-        this.error = null;
+        // One audio source per device label, shared by every instance using that device:
+        // { status: 'opening' | 'ready' | 'invalid' | 'error', analyser, dataArray, stream }
+        this.sources = new Map();
         this.devices = [];
+        this.devicesLoaded = false;
+        this.initialized = false;      // true once any device is streaming
+        this.error = null;             // 'permission' when audio access isn't available
         this.permissionGranted = false;
         this.permissionRequested = false;
 
-
-        // Get the microphone — check config first, then URL param as fallback
+        // Last-resort device from the OBS URL (?microphone=...), used when neither the
+        // instance nor Settings names a device
         const urlParams = new URLSearchParams(window.location.search);
-        this.selectedDeviceName = Config.AudioVisualiser?.device 
-            || decodeURIComponent(urlParams.get('microphone') || '');
+        this.urlDevice = decodeURIComponent(urlParams.get('microphone') || '');
 
-        // Initialize audio
         this.initAudio();
+    }
+
+    /**
+     * Settings → Audio Visualiser values, with this instance's own settings on top.
+     * Anything the instance leaves empty falls back to the shared value.
+     */
+    resolveConfig(settings) {
+        const cfg = { ...avSharedConfig() };
+        for (const [key, value] of Object.entries(settings || {})) {
+            if (avIsSet(value)) cfg[key] = value;
+        }
+        return cfg;
+    }
+
+    resolveDevice(cfg) {
+        return cfg.device || this.urlDevice || '';
     }
 
     async requestPermissions() {
@@ -29,69 +57,19 @@ class AudioVisualiserMain {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             stream.getTracks().forEach(track => track.stop()); // Stop the temporary stream
             this.permissionGranted = true;
-            this.initAudio(); // Reinitialize with actual device
+            this.error = null;
+            await this.loadDevices();
         } catch (error) {
             console.error("Permission request failed:", error);
             this.permissionGranted = false;
+            this.error = "permission";
         }
-    }
-
-    calculateArea(ctx) {
-        const config = Config.AudioVisualiser;
-        const area = { x: 0, y: 0, width: 0, height: 0 };
-        const canvasWidth = ctx.canvas.width;
-        const canvasHeight = ctx.canvas.height;
-    
-        // Handle horizontal positioning
-        if (config.area.left !== null && config.area.right !== null) {
-            const left = this.parsePosition(config.area.left, canvasWidth);
-            const right = this.parsePosition(config.area.right, canvasWidth);
-            area.x = left;
-            area.width = canvasWidth - left - right;
-        } else if (config.area.left !== null) {
-            area.x = this.parsePosition(config.area.left, canvasWidth);
-            area.width = canvasWidth - area.x;
-        } else if (config.area.right !== null) {
-            const right = this.parsePosition(config.area.right, canvasWidth);
-            area.width = canvasWidth - right;
-        } else {
-            area.width = canvasWidth;
-        }
-    
-        // Handle vertical positioning
-        if (config.area.top !== null && config.area.bottom !== null) {
-            const top = this.parsePosition(config.area.top, canvasHeight);
-            const bottom = this.parsePosition(config.area.bottom, canvasHeight);
-            area.y = top;
-            area.height = canvasHeight - top - bottom;
-        } else if (config.area.height) {
-            area.y = config.area.top ? this.parsePosition(config.area.top, canvasHeight) : 0;
-            area.height = this.parsePosition(config.area.height, canvasHeight);
-        } else {
-            area.height = canvasHeight;
-        }
-    
-        return area;
-    }
-    
-    parsePosition(value, dimension) {
-        if (typeof value === 'number') return value;
-        if (typeof value !== 'string') return 0;
-        
-        if (value.endsWith('px')) {
-            return parseInt(value);
-        }
-        if (value.endsWith('%')) {
-            return (parseInt(value) / 100) * dimension;
-        }
-        return parseInt(value) || 0;
     }
 
     async initAudio() {
         try {
-            // Check if we have permission
             const permissionStatus = await navigator.permissions.query({ name: 'microphone' });
-            
+
             if (permissionStatus.state === 'granted') {
                 this.permissionGranted = true;
             } else if (permissionStatus.state === 'prompt' && !this.permissionRequested) {
@@ -108,27 +86,47 @@ class AudioVisualiserMain {
                 return;
             }
 
-            // Get list of audio devices
-            const devices = await navigator.mediaDevices.enumerateDevices();
-            this.devices = devices.filter(device => device.kind === 'audioinput');
+            await this.loadDevices();
+        } catch (error) {
+            console.error("Audio initialization error:", error);
+            this.error = "permission";
+        }
+    }
 
-            if (!this.selectedDeviceName) {
-                this.error = "missing";
-                return;
+    async loadDevices() {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        this.devices = devices.filter(device => device.kind === 'audioinput');
+        this.devicesLoaded = true;
+    }
+
+    /**
+     * Get (or start opening) the audio source for a device label. Returns the source
+     * entry; callers draw only when its status is 'ready'.
+     */
+    getSource(deviceName) {
+        let source = this.sources.get(deviceName);
+        if (!source) {
+            source = { status: 'opening', analyser: null, dataArray: null, stream: null };
+            this.sources.set(deviceName, source);
+            this.openSource(deviceName, source);
+        }
+        return source;
+    }
+
+    async openSource(deviceName, source) {
+        const selectedDevice = this.devices.find(d => d.label === deviceName);
+        if (!selectedDevice) {
+            source.status = 'invalid';
+            return;
+        }
+
+        try {
+            if (!this.audioContext) {
+                this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
             }
+            const analyser = this.audioContext.createAnalyser();
+            analyser.fftSize = 1024;
 
-            // Find device by name
-            const selectedDevice = this.devices.find(d => d.label === this.selectedDeviceName);
-            if (!selectedDevice) {
-                this.error = "invalid";
-                return;
-            }
-
-            // Set up audio context
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-            this.analyser = this.audioContext.createAnalyser();
-            this.analyser.fftSize = 1024;
-            
             // Get audio stream with persistent settings
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
@@ -153,31 +151,81 @@ class AudioVisualiserMain {
                 });
             });
 
-            this.mediaStream = stream;
-            const source = this.audioContext.createMediaStreamSource(stream);
-            source.connect(this.analyser);
-            
-            this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
-            this.initialized = true;
+            const mediaSource = this.audioContext.createMediaStreamSource(stream);
+            mediaSource.connect(analyser);
 
+            source.analyser = analyser;
+            source.dataArray = new Uint8Array(analyser.frequencyBinCount);
+            source.stream = stream;
+            source.status = 'ready';
+            this.initialized = true;
         } catch (error) {
-            console.error("Audio initialization error:", error);
-            this.error = "error";
+            console.error(`[AudioVisualiser] Could not open "${deviceName}":`, error);
+            source.status = 'error';
         }
     }
 
-    getColor(value) {
-        const colors = Config.AudioVisualiser.colors;
-        if (value < 25) return colors.level1;
-        if (value < 50) return colors.level2;
-        if (value < 75) return colors.level3;
-        return colors.level4;
+    calculateArea(ctx, cfg) {
+        const config = cfg || avSharedConfig();
+        const configArea = config.area || {};
+        const area = { x: 0, y: 0, width: 0, height: 0 };
+        const canvasWidth = ctx.canvas.width;
+        const canvasHeight = ctx.canvas.height;
+        const left = configArea.left ?? null;
+        const right = configArea.right ?? null;
+        const top = configArea.top ?? null;
+        const bottom = configArea.bottom ?? null;
+
+        // Handle horizontal positioning
+        if (left !== null && right !== null) {
+            area.x = this.parsePosition(left, canvasWidth);
+            area.width = canvasWidth - area.x - this.parsePosition(right, canvasWidth);
+        } else if (left !== null) {
+            area.x = this.parsePosition(left, canvasWidth);
+            area.width = canvasWidth - area.x;
+        } else if (right !== null) {
+            area.width = canvasWidth - this.parsePosition(right, canvasWidth);
+        } else {
+            area.width = canvasWidth;
+        }
+
+        // Handle vertical positioning
+        if (top !== null && bottom !== null) {
+            area.y = this.parsePosition(top, canvasHeight);
+            area.height = canvasHeight - area.y - this.parsePosition(bottom, canvasHeight);
+        } else if (configArea.height) {
+            area.y = top ? this.parsePosition(top, canvasHeight) : 0;
+            area.height = this.parsePosition(configArea.height, canvasHeight);
+        } else {
+            area.height = canvasHeight;
+        }
+
+        return area;
     }
 
-    createBarGradient(ctx, x, y, width, height) {
-        const config = Config.AudioVisualiser;
-        const isVertical = config.direction === 'right-left' || config.direction === 'left-right';
-        
+    parsePosition(value, dimension) {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return 0;
+
+        if (value.endsWith('px')) {
+            return parseInt(value);
+        }
+        if (value.endsWith('%')) {
+            return (parseInt(value) / 100) * dimension;
+        }
+        return parseInt(value) || 0;
+    }
+
+    getColor(value, colors) {
+        if (value < 25) return colors.level1 || '#67136f';
+        if (value < 50) return colors.level2 || '#5c3886';
+        if (value < 75) return colors.level3 || '#885ab4';
+        return colors.level4 || '#885ab4';
+    }
+
+    createBarGradient(ctx, x, y, width, height, cfg) {
+        const isVertical = cfg.direction === 'right-left' || cfg.direction === 'left-right';
+
         // Gradient runs along the bar's length (bottom-to-top for vertical, left-to-right for horizontal)
         let gradient;
         if (isVertical) {
@@ -186,123 +234,119 @@ class AudioVisualiserMain {
             gradient = ctx.createLinearGradient(x, y, x + width, y);
         }
 
-        const stops = config.colors.gradient.stops;
-        stops.forEach(stop => {
+        cfg.colors.gradient.stops.forEach(stop => {
             gradient.addColorStop(stop.position, stop.color);
         });
 
         return gradient;
     }
 
-    drawBars(ctx, sceneArea) {
-        const config = Config.AudioVisualiser;
-        const area = sceneArea || this.calculateArea(ctx);
-        const isVertical = config.direction === 'right-left' || config.direction === 'left-right';
-        const barSize = isVertical ? config.barWidth : config.barHeight;
-        const spacing = config.barSpacing;
+    drawBars(ctx, sceneArea, cfg, dataArray) {
+        const area = sceneArea || this.calculateArea(ctx, cfg);
+        const direction = cfg.direction || 'right-left';
+        const mirrored = !!cfg.mirrored;
+        const colors = cfg.colors || {};
+        const isVertical = direction === 'right-left' || direction === 'left-right';
+        const barSize = Number(isVertical ? cfg.barWidth : cfg.barHeight) || 5;
+        const spacing = Number(cfg.barSpacing ?? 2) || 0;
         const availableSpace = isVertical ? area.width : area.height;
-        const maxBars = Math.floor(availableSpace / (barSize + spacing));
+        const maxBars = Math.min(Math.floor(availableSpace / (barSize + spacing)), dataArray.length);
         const maxBarLength = isVertical ? area.height : area.width;
-        const halfLength = config.mirrored ? maxBarLength / 2 : maxBarLength;
+        const halfLength = mirrored ? maxBarLength / 2 : maxBarLength;
         const center = isVertical ? area.y + (area.height / 2) : area.x + (area.width / 2);
-        const useGradient = config.colors.mode === "gradient";
+        const useGradient = colors.mode === "gradient" && colors.gradient?.stops?.length > 0;
+        const drawCfg = { ...cfg, direction, colors };
 
         // Draw background only for the visualization area
-        if (config.backgroundColor && config.backgroundColor !== 'transparent') {
-            ctx.fillStyle = config.backgroundColor;
+        if (cfg.backgroundColor && cfg.backgroundColor !== 'transparent') {
+            ctx.fillStyle = cfg.backgroundColor;
             ctx.fillRect(area.x, area.y, area.width, area.height);
         }
-    
+
         for (let i = 0; i < maxBars; i++) {
-            const value = this.dataArray[i] / 255 * 100;
+            const value = dataArray[i] / 255 * 100;
             const size = (value / 100) * halfLength;
             const position = i * (barSize + spacing);
 
             // Calculate bar coordinates based on direction before setting fill
             let barX, barY, barW, barH;
-            
-            switch(config.direction) {
+
+            switch (direction) {
                 case 'right-left':
                     barX = area.x + area.width - position - barSize;
-                    if (config.mirrored) {
-                        barY = center - size;
-                        barW = barSize;
-                        barH = size;
-                    } else {
-                        barY = area.y + area.height - size;
-                        barW = barSize;
-                        barH = size;
-                    }
+                    barY = mirrored ? center - size : area.y + area.height - size;
+                    barW = barSize;
+                    barH = size;
                     break;
                 case 'left-right':
                     barX = area.x + position;
-                    if (config.mirrored) {
-                        barY = center - size;
-                        barW = barSize;
-                        barH = size;
-                    } else {
-                        barY = area.y + area.height - size;
-                        barW = barSize;
-                        barH = size;
-                    }
+                    barY = mirrored ? center - size : area.y + area.height - size;
+                    barW = barSize;
+                    barH = size;
                     break;
                 case 'top-down':
                     barY = area.y + position;
-                    if (config.mirrored) {
-                        barX = center - size;
-                        barW = size;
-                        barH = barSize;
-                    } else {
-                        barX = area.x;
-                        barW = size;
-                        barH = barSize;
-                    }
+                    barX = mirrored ? center - size : area.x;
+                    barW = size;
+                    barH = barSize;
                     break;
                 case 'bottom-up':
                     barY = area.y + position;
-                    if (config.mirrored) {
-                        barX = center - size;
-                        barW = size;
-                        barH = barSize;
-                    } else {
-                        barX = area.x + area.width - size;
-                        barW = size;
-                        barH = barSize;
-                    }
+                    barX = mirrored ? center - size : area.x + area.width - size;
+                    barW = size;
+                    barH = barSize;
                     break;
             }
 
             // Set fill style based on mode
-            if (useGradient) {
-                ctx.fillStyle = this.createBarGradient(ctx, barX, barY, barW, barH);
-            } else {
-                ctx.fillStyle = this.getColor(value);
-            }
+            ctx.fillStyle = useGradient
+                ? this.createBarGradient(ctx, barX, barY, barW, barH, drawCfg)
+                : this.getColor(value, colors);
 
             // Draw the bar(s)
             ctx.fillRect(barX, barY, barW, barH);
 
             // Draw mirrored half if applicable
-            if (config.mirrored) {
+            if (mirrored) {
                 if (isVertical) {
                     // Mirror below center
                     const mirrorY = center;
                     if (useGradient) {
-                        ctx.fillStyle = this.createBarGradient(ctx, barX, mirrorY, barW, barH);
+                        ctx.fillStyle = this.createBarGradient(ctx, barX, mirrorY, barW, barH, drawCfg);
                     }
                     ctx.fillRect(barX, mirrorY, barW, barH);
                 } else {
                     // Mirror to the right of center
                     const mirrorX = center;
                     if (useGradient) {
-                        ctx.fillStyle = this.createBarGradient(ctx, mirrorX, barY, barW, barH);
+                        ctx.fillStyle = this.createBarGradient(ctx, mirrorX, barY, barW, barH, drawCfg);
                     }
                     ctx.fillRect(mirrorX, barY, barW, barH);
                 }
             }
         }
     }
-    
+
+    /**
+     * Draw one instance's bars. Returns why nothing was drawn ('waiting', 'missing',
+     * 'invalid') or 'drawn'.
+     */
+    drawInstance(ctx, area, settings) {
+        if (!this.devicesLoaded) return 'waiting';
+
+        const cfg = this.resolveConfig(settings);
+        const deviceName = this.resolveDevice(cfg);
+        if (!deviceName) return 'missing';
+
+        const source = this.getSource(deviceName);
+        if (source.status === 'invalid') return 'invalid';
+        if (source.status !== 'ready') return 'waiting';
+
+        source.analyser.getByteFrequencyData(source.dataArray);
+        this.drawBars(ctx, area, cfg, source.dataArray);
+        return 'drawn';
+    }
+
     drawDeviceList(ctx, width, height, headerText) {
         let y = height / 3;
 
@@ -317,7 +361,7 @@ class AudioVisualiserMain {
         this.devices.forEach((device, index) => {
             const text = `${device.label}`;
             const metrics = ctx.measureText(text);
-            
+
             // Calculate text bounds
             const textHeight = 30;
             const textWidth = metrics.width;
@@ -338,7 +382,7 @@ class AudioVisualiserMain {
 
             // Draw text
             ctx.fillText(text, width/2, y);
-            
+
             // Draw underline to indicate clickable
             ctx.beginPath();
             ctx.moveTo(textX, textY + 2);
@@ -355,7 +399,7 @@ class AudioVisualiserMain {
                 const rect = ctx.canvas.getBoundingClientRect();
                 const x = e.clientX - rect.left;
                 const y = e.clientY - rect.top;
-                
+
                 this.clickableAreas?.forEach(area => {
                     if (x >= area.x && x <= area.x + area.width &&
                         y >= area.y && y <= area.y + area.height) {
@@ -371,25 +415,25 @@ class AudioVisualiserMain {
         }
     }
 
-    draw(ctx, sceneArea) {
+    draw(ctx, sceneArea, settings) {
         const width = ctx.canvas.width;
         const height = ctx.canvas.height;
-    
+
         // Clear previous clickable areas
         this.clickableAreas = null;
-    
+
         if (this.error === "permission") {
             ctx.fillStyle = '#555';
             ctx.fillRect(0, 0, width, height);
-            
+
             ctx.fillStyle = '#FFFFFF';
             ctx.font = '20px Arial';
             ctx.textAlign = 'center';
             let y = height / 3;
-    
+
             if (!this.permissionRequested) {
                 ctx.fillText("Click anywhere to grant microphone access", width/2, y);
-                
+
                 // Add click listener if not already added
                 if (!this.clickListener) {
                     this.clickListener = () => {
@@ -404,35 +448,32 @@ class AudioVisualiserMain {
             }
             return;
         }
-    
-        if (this.error === "missing") {
+
+        const result = this.drawInstance(ctx, sceneArea, settings);
+
+        if (result === 'missing') {
             ctx.fillStyle = '#555';
             ctx.fillRect(0, 0, width, height);
-            
-            this.drawDeviceList(ctx, width, height, 
-                "You have audio visualiser enabled. Please update your browser source to include one of the following:");
+
+            this.drawDeviceList(ctx, width, height,
+                "You have audio visualiser enabled. Choose an Audio Device in the editor (Settings → Audio Visualiser), or add one of these to your browser source:");
             return;
         }
-    
-        if (this.error === "invalid") {
+
+        if (result === 'invalid') {
             ctx.fillStyle = '#555';
             ctx.fillRect(0, 0, width, height);
-            
-            this.drawDeviceList(ctx, width, height, 
-                "Invalid audio device. Please update your browser source to include one of the following:");
+
+            this.drawDeviceList(ctx, width, height,
+                "Invalid audio device. Choose an Audio Device in the editor, or add one of these to your browser source:");
             return;
         }
-    
-        if (!this.initialized) return;
-    
+
         // Remove click listener when not needed
-        if (this.deviceClickListener) {
+        if (result === 'drawn' && this.deviceClickListener) {
             ctx.canvas.removeEventListener('click', this.deviceClickListener);
             this.deviceClickListener = null;
         }
-    
-        this.analyser.getByteFrequencyData(this.dataArray);
-        this.drawBars(ctx, sceneArea);
     }
 
     /**
@@ -444,12 +485,12 @@ class AudioVisualiserMain {
         register({
             preview: (container, settings, area) => {
                 container.innerHTML = '';
-                const av = window.Config?.AudioVisualiser || {};
-                const colors = av.colors || {};
-                const direction = settings?.direction || av.direction || 'right-left';
-                const mirrored = settings?.mirrored ?? av.mirrored ?? false;
-                const barWidth = settings?.barWidth || av.barWidth || 5;
-                const barSpacing = settings?.barSpacing || av.barSpacing || 2;
+                const cfg = self.resolveConfig(settings);
+                const colors = cfg.colors || {};
+                const direction = cfg.direction || 'right-left';
+                const mirrored = cfg.mirrored ?? false;
+                const barWidth = cfg.barWidth || 5;
+                const barSpacing = cfg.barSpacing ?? 2;
 
                 container.style.cssText = `display: flex; align-items: ${mirrored ? 'center' : 'flex-end'}; gap: ${barSpacing}px; padding: 0; pointer-events: none; overflow: hidden;`;
 
@@ -501,26 +542,27 @@ class AudioVisualiserMain {
                     // Audio init happens in constructor — nothing extra needed
                 },
                 draw: (ctx, settings, area, dt) => {
-                    if (!self.initialized) return;
-                    window.Config = window.Config || {};
-                    self.analyser.getByteFrequencyData(self.dataArray);
-                    self.drawBars(ctx, area);
+                    // In the editor, just draw bars when the device is streaming; the
+                    // full-canvas device prompts are for the overlay only
+                    self.drawInstance(ctx, area, settings);
                 },
                 stop: () => {
                     // Don't close audio context here — keep it for re-start
                 }
             },
             dispose: () => {
-                if (self.mediaStream) {
-                    self.mediaStream.getTracks().forEach(t => t.stop());
+                for (const source of self.sources.values()) {
+                    if (source.stream) source.stream.getTracks().forEach(t => t.stop());
                 }
+                self.sources.clear();
                 if (self.audioContext) {
                     self.audioContext.close();
+                    self.audioContext = null;
                 }
             }
         });
     }
-    
+
 }
 
 // ─── Export ──────────────────────────────────────────────────────────────────
@@ -535,7 +577,7 @@ if (document.getElementById('canvas')) {
     window.Modules.push({
         name: "AudioVisualiser",
         draw: (ctx, settings, area) => {
-            system.draw(ctx, area);
+            system.draw(ctx, area, settings);
         }
     });
 }

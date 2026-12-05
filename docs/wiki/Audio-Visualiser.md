@@ -12,24 +12,24 @@ The visualiser captures audio from one input device using the browser's Web Audi
 
 ### 1. Choose the Audio Device
 
-Go to **Settings → Audio Visualiser** and pick your device from the **Audio Device** dropdown (for example "Stereo Mix", "CABLE Output", or your interface's output), then save.
+Go to **Settings → Audio Visualiser** and pick your device from the **Audio Device** dropdown (for example "Stereo Mix", "CABLE Output", or your interface's output), then save. This is the default for every audio visualiser.
 
-This is saved as `device` in the shared Audio Visualiser settings in `config.js`:
+To have one visualiser listen to a different device, select it on the canvas and pick a device in the **Properties** panel. Leave it on **Settings default** to keep using the one from Settings. Each device is only opened once, however many visualisers use it.
+
+The device is saved as `device`, either in the shared settings or in that instance's `settings`:
 
 ```javascript
 AudioVisualiser: {
-    device: "Audience Mix (BEACN Mic)",  // Your audio capture device, exactly as the system names it
+    device: "Audience Mix (BEACN Mic)",  // Default device, exactly as the system names it
     ...
 }
 ```
 
-You can also choose the device in the OBS URL instead, with the `microphone` parameter. This is only used when no device is set in Settings:
+You can also choose the device in the OBS URL, with the `microphone` parameter. This is only used when neither the visualiser nor Settings names a device:
 
 ```
 http://127.0.0.1:31589?allowaudio=true&ENABLE_OBS_WEBSOCKET_DEBUG=1&microphone=Stereo%20Mix
 ```
-
-> Set the device in **Settings**, not in the Properties panel. The Audio Device field in Properties only affects the editor preview.
 
 <!-- SCREENSHOT: Settings Audio Visualiser tab showing device property -->
 ![Audio Device Selection](https://raw.githubusercontent.com/barkermn01/CanvasUI/main/docs/screenshots/audio-device-select.png)
@@ -45,7 +45,7 @@ http://127.0.0.1:31589?allowaudio=true&ENABLE_OBS_WEBSOCKET_DEBUG=1&microphone=S
 
 ## Configuration
 
-All of these are set in **Settings → Audio Visualiser** and shared by every visualiser on every scene. The Direction, Mirrored, Bar Width and Bar Spacing fields in the Properties panel only change the editor preview, not the overlay in OBS.
+**Settings → Audio Visualiser** holds the defaults for every visualiser. Any visualiser can override **Audio Device**, **Direction**, **Mirrored**, **Bar Width** and **Bar Spacing** in the Properties panel: change the field to override it, and press **↺** next to it to go back to the Settings default. Fields without ↺ follow Settings, so changing Settings updates them everywhere. Colours, bar height and background are always taken from Settings.
 
 ### Direction
 
@@ -111,7 +111,7 @@ Place and size the visualiser like any other module: drag it on the canvas, or t
 ## Troubleshooting
 
 ### No bars showing
-- Check the **Audio Device** in **Settings → Audio Visualiser** (or the `microphone` URL parameter) matches your audio device name exactly
+- Check the **Audio Device** is set: in **Settings → Audio Visualiser**, or overridden on that visualiser in Properties (or the `microphone` URL parameter), and matches your audio device name exactly
 - Make sure the OBS URL includes `allowaudio=true`
 - Make sure microphone permission is granted
 - Verify audio is actually playing through that device

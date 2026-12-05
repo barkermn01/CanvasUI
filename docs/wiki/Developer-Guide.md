@@ -257,6 +257,24 @@ If your module has `"hasSettings": true`, it gets a tab in the Global Settings p
 
 Global settings are stored in `Config[configKey]` and are shared across all instances of the module.
 
+### Defaults and Per-Instance Overrides
+
+If a key appears in both `properties` and your `schema`, the Settings value is that property's **default** and each instance can override it. The editor handles this automatically: such fields show the Settings value until changed, get a ↺ reset button once overridden, and only overrides are saved to the instance's `settings` (resetting deletes the key).
+
+Your module applies the same rule at runtime: start from `Config[configKey]` and layer the instance's non-empty settings on top.
+
+```javascript
+draw(ctx, settings, area) {
+    const cfg = { ...(Config.mymodule || {}) };
+    for (const [key, value] of Object.entries(settings || {})) {
+        if (value !== undefined && value !== null && value !== '') cfg[key] = value;
+    }
+    // ...draw using cfg
+}
+```
+
+For these properties, a `default` in `properties` is only shown when Settings has no value for the key.
+
 ### Basic Types
 
 ```json

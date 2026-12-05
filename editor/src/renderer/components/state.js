@@ -215,11 +215,18 @@ const EditorState = {
         }
     },
 
+    // Passing undefined removes the setting, so the instance falls back to its
+    // Settings default (for properties that have one).
     updateModuleSetting(id, key, value) {
         if (!this.activeScene) return;
         const mod = this.scenes[this.activeScene].modules[id];
         if (mod) {
-            mod.settings[key] = value;
+            if (!mod.settings) mod.settings = {};
+            if (value === undefined) {
+                delete mod.settings[key];
+            } else {
+                mod.settings[key] = value;
+            }
             this.notify('module-settings');
         }
     },
@@ -242,7 +249,8 @@ const EditorState = {
             case 'video': return { src: '', loop: true, muted: true, opacity: 1, objectFit: 'contain' };
             case 'chat': return {};
             case 'emote': return {};
-            case 'audiovisualiser': return { device: '', direction: 'right-left', mirrored: true, barWidth: 5, barSpacing: 2 };
+            // Every audio visualiser field defaults to Settings → Audio Visualiser
+            case 'audiovisualiser': return {};
             case 'webcam': return { device: '', mirror: false, mask: 'none', borderRadius: '0', chromaKey: false, chromaKeyColor: '#00ff00', chromaKeySimilarity: 0.4, chromaKeySmoothness: 0.08, chromaKeySpill: 0.1 };
             case 'pngtuber': return { device: '', threshold: 30, holdTime: 200, frequencyMin: 85, frequencyMax: 300, idleImage: '', talkingImage: '', blinkImage: '', blinkInterval: 4, blinkDuration: 150, bounce: true, bounceAmount: 5 };
             default: return {};

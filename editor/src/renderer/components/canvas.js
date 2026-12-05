@@ -50,6 +50,9 @@ class CanvasWorkspace {
             if (what === 'module-settings') {
                 this.#updateModulePreview();
             }
+            if (what === 'settings') {
+                this.#refreshAllPreviews();
+            }
             if (what === 'module-area' && EditorState.selectedModule) {
                 this.#updateModuleElement(EditorState.selectedModule);
             }
@@ -589,6 +592,21 @@ class CanvasWorkspace {
         const reg = ModuleSimulator.getRegistration(id);
         if (reg && reg.preview && previewContainer) {
             reg.preview(previewContainer, mod.settings || {}, mod.area);
+        }
+    }
+
+    // Settings changed: rebuild every preview in the scene, since instances that use a
+    // Settings default should show the new value.
+    #refreshAllPreviews() {
+        window.Config = EditorState.globalConfig;
+        const modules = EditorState.getActiveSceneModules();
+        for (const [id, mod] of Object.entries(modules)) {
+            if (ModuleSimulator.isPlaying(id)) continue;
+            const previewContainer = this.#canvas.querySelector(`[data-module-id="${id}"] .module-preview`);
+            const reg = ModuleSimulator.getRegistration(id);
+            if (reg && reg.preview && previewContainer) {
+                reg.preview(previewContainer, mod.settings || {}, mod.area);
+            }
         }
     }
 

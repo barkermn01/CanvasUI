@@ -5,7 +5,8 @@ class PropertiesPanel {
         this.#container = document.getElementById('props-content');
 
         EditorState.onChange((what) => {
-            if (['selection', 'module-area', 'scene-switch', 'load', 'modules', 'module-added'].includes(what)) {
+            // 'settings': inherited fields show the Settings defaults, so refresh them
+            if (['selection', 'module-area', 'scene-switch', 'load', 'modules', 'module-added', 'settings'].includes(what)) {
                 this.render();
             }
         });
@@ -84,7 +85,7 @@ class PropertiesPanel {
         // Type-specific settings — dynamically built from info.json properties field
         const modInfo = window.ModuleRegistry?.modules?.find(m => m.name === mod.type);
         if (modInfo?.properties) {
-            html += this.#dynamicProps(mod, modInfo.properties);
+            html += this.#dynamicProps(mod, modInfo.properties, modInfo);
         }
 
         // Module settings button (opens settings panel to the relevant tab)
@@ -105,10 +106,52 @@ class PropertiesPanel {
         return `<div class="prop-row"><label>${label}</label><input type="number" data-prop="${dataId}" value="${value}" step="${step}" min="${min}" max="${max}"></div>`;
     }
 
-    #dynamicProps(mod, properties) {
+    // A value counts as an instance override unless it's empty.
+    static #isSet(value) {
+        return value !== undefined && value !== null && value !== '' &&
+            !(typeof value === 'number' && Number.isNaN(value));
+    }
+
+    /**
+     * Properties that also exist in the module's global Settings schema take their
+     * default from Settings (Config[configKey]) until the instance overrides them.
+     * Returns { keys: Set, values: object, tab: string } or null.
+     */
+    #inheritedDefaults(modInfo, properties) {
+        if (!modInfo?.hasSettings || !modInfo.schema || !modInfo.configKey) return null;
+        const schema = modInfo.schema;
+        const schemaKeys = new Set([
+            ...Object.keys(schema._type || {}),
+            ...Object.keys(schema).filter(k => !k.startsWith('_'))
+        ]);
+        const keys = Object.keys(properties).filter(k => schemaKeys.has(k));
+        if (!keys.length) return null;
+        return {
+            keys: new Set(keys),
+            values: EditorState.globalConfig?.[modInfo.configKey] || {},
+            tab: modInfo.displayName || modInfo.name
+        };
+    }
+
+    // Label for a dynamic property: marks inherited defaults, and adds a reset
+    // button when the instance overrides one.
+    #propLabel(key, prop, inherited, overridden, tab) {
+        if (!inherited) return `<label>${prop.label}</label>`;
+        if (overridden) {
+            return `<label class="prop-overridden" title="Overrides the default from Settings → ${tab}">${prop.label}` +
+                `<button type="button" class="prop-reset-btn" data-dreset="${key}" title="Reset to the default from Settings → ${tab}">↺</button></label>`;
+        }
+        return `<label class="prop-inherited" title="Using the default from Settings → ${tab}. Change it to override for this instance.">${prop.label}</label>`;
+    }
+
+    #dynamicProps(mod, properties, modInfo) {
         const settings = mod.settings || {};
+        const inherit = this.#inheritedDefaults(modInfo, properties);
         let html = `<div class="prop-group">`;
         html += `<div class="prop-group-title">${window.ModuleRegistry?.getDisplayName(mod.type) || mod.type} Settings</div>`;
+        if (inherit) {
+            html += `<div class="prop-inherit-hint">Fields without ↺ use the defaults from Settings → ${inherit.tab}.</div>`;
+        }
 
         for (const [key, prop] of Object.entries(properties)) {
             // showWhen conditional
@@ -118,48 +161,58 @@ class PropertiesPanel {
                 if (!matches) continue;
             }
 
-            const value = settings[key] ?? prop.default ?? '';
+            const inherited = !!inherit?.keys.has(key);
+            const overridden = inherited && PropertiesPanel.#isSet(settings[key]);
+            // Inherited fields show the Settings value they're currently using
+            const value = inherited && !overridden
+                ? (inherit.values[key] ?? prop.default ?? '')
+                : (settings[key] ?? prop.default ?? '');
+            const label = this.#propLabel(key, prop, inherited, overridden, inherit?.tab);
+            // Marks inputs whose first change turns an inherited default into an override
+            const inheritAttrs = inherited
+                ? `data-dinherit="1" data-doverridden="${overridden ? '1' : '0'}" data-ddefault="${String(inherit.values[key] ?? '').replace(/"/g, '&quot;')}"`
+                : '';
 
             switch (prop.type) {
                 case 'string':
-                    html += `<div class="prop-row"><label>${prop.label}</label><input type="text" data-dprop="${key}" value="${value}" ${prop.placeholder ? `placeholder="${prop.placeholder}"` : ''}></div>`;
+                    html += `<div class="prop-row">${label}<input type="text" data-dprop="${key}" ${inheritAttrs} value="${value}" ${prop.placeholder ? `placeholder="${prop.placeholder}"` : ''}></div>`;
                     break;
                 case 'number':
-                    html += `<div class="prop-row"><label>${prop.label}</label><input type="number" data-dprop="${key}" value="${value}" ${prop.min !== undefined ? `min="${prop.min}"` : ''} ${prop.max !== undefined ? `max="${prop.max}"` : ''} ${prop.step ? `step="${prop.step}"` : ''}></div>`;
+                    html += `<div class="prop-row">${label}<input type="number" data-dprop="${key}" ${inheritAttrs} value="${value}" ${prop.min !== undefined ? `min="${prop.min}"` : ''} ${prop.max !== undefined ? `max="${prop.max}"` : ''} ${prop.step ? `step="${prop.step}"` : ''}></div>`;
                     break;
                 case 'bool':
-                    html += `<div class="prop-row"><label>${prop.label}</label><input type="checkbox" data-dprop="${key}" data-dprop-type="bool" ${value ? 'checked' : ''}></div>`;
+                    html += `<div class="prop-row">${label}<input type="checkbox" data-dprop="${key}" ${inheritAttrs} data-dprop-type="bool" ${value ? 'checked' : ''}></div>`;
                     break;
                 case 'color':
-                    html += `<div class="prop-row"><label>${prop.label}</label><div class="dp-color-placeholder" data-dprop="${key}" data-dprop-value="${value || prop.default || '#ffffff'}"></div></div>`;
+                    html += `<div class="prop-row">${label}<div class="dp-color-placeholder" data-dprop="${key}" ${inheritAttrs} data-dprop-value="${value || prop.default || '#ffffff'}"></div></div>`;
                     break;
                 case 'select':
-                    html += `<div class="prop-row"><label>${prop.label}</label><select data-dprop="${key}">`;
+                    html += `<div class="prop-row">${label}<select data-dprop="${key}" ${inheritAttrs}>`;
                     for (const opt of (prop.options || [])) {
                         html += `<option value="${opt}" ${value === opt ? 'selected' : ''}>${opt}</option>`;
                     }
                     html += `</select></div>`;
                     break;
                 case 'range':
-                    html += `<div class="prop-row"><label>${prop.label}</label><input type="range" data-dprop="${key}" min="${prop.min ?? 0}" max="${prop.max ?? 1}" step="${prop.step ?? 0.01}" value="${value}"><span class="dp-range-val" data-dprop-range="${key}">${value}</span></div>`;
+                    html += `<div class="prop-row">${label}<input type="range" data-dprop="${key}" ${inheritAttrs} min="${prop.min ?? 0}" max="${prop.max ?? 1}" step="${prop.step ?? 0.01}" value="${value}"><span class="dp-range-val" data-dprop-range="${key}">${value}</span></div>`;
                     break;
                 case 'media':
-                    html += `<div class="prop-row"><label>${prop.label}</label><button class="dp-media-btn" data-dprop="${key}" data-media-type="${prop.mediaType || 'image'}">Browse...</button></div>`;
+                    html += `<div class="prop-row">${label}<button class="dp-media-btn" data-dprop="${key}" data-media-type="${prop.mediaType || 'image'}">Browse...</button></div>`;
                     if (value) {
                         html += `<div class="prop-row"><label></label><span style="font-size:11px;color:var(--text-secondary);word-break:break-all;">${String(value).split(/[/\\]/).pop()}</span></div>`;
                     }
                     break;
                 case 'audioDevice':
-                    html += `<div class="prop-row"><label>${prop.label}</label><select class="dp-audio-device" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
+                    html += `<div class="prop-row">${label}<select class="dp-audio-device" data-dprop="${key}" ${inheritAttrs}><option value="">Loading...</option></select></div>`;
                     break;
                 case 'cameraDevice':
-                    html += `<div class="prop-row"><label>${prop.label}</label><select class="dp-camera-device" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
+                    html += `<div class="prop-row">${label}<select class="dp-camera-device" data-dprop="${key}" ${inheritAttrs}><option value="">Loading...</option></select></div>`;
                     break;
                 case 'gamepadDevice':
-                    html += `<div class="prop-row"><label>${prop.label}</label><select class="dp-gamepad-device" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
+                    html += `<div class="prop-row">${label}<select class="dp-gamepad-device" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
                     break;
                 case 'gamepadButton':
-                    html += `<div class="prop-row"><label>${prop.label}</label><select class="dp-gamepad-button" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
+                    html += `<div class="prop-row">${label}<select class="dp-gamepad-button" data-dprop="${key}"><option value="">Loading...</option></select></div>`;
                     break;
             }
         }
@@ -169,6 +222,50 @@ class PropertiesPanel {
         setTimeout(() => this.#bindDynamicProps(properties, settings), 0);
 
         return html;
+    }
+
+    /**
+     * Fill an audio/camera device dropdown. For fields that inherit from Settings, the
+     * empty option is "Settings default (…)" and picking it clears the override.
+     */
+    #fillDeviceSelect(select, id, key, settings, devices, emptyLabel, fallbackName) {
+        const inherited = select.dataset.dinherit === '1';
+        const current = settings[key] || '';
+
+        select.innerHTML = '';
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = inherited
+            ? `Settings default (${select.dataset.ddefault || 'none set'})`
+            : emptyLabel;
+        select.appendChild(emptyOpt);
+
+        devices.forEach(d => {
+            const opt = document.createElement('option');
+            opt.value = d.label || d.deviceId;
+            opt.textContent = d.label || `${fallbackName} ${d.deviceId.slice(0, 8)}`;
+            if ((d.label || d.deviceId) === current) opt.selected = true;
+            select.appendChild(opt);
+        });
+
+        // An override for a device that isn't connected right now stays visible
+        if (current && select.value !== current) {
+            const opt = document.createElement('option');
+            opt.value = current;
+            opt.textContent = `${current} (not connected)`;
+            opt.selected = true;
+            select.appendChild(opt);
+        }
+
+        select.addEventListener('change', () => {
+            const value = select.value;
+            if (inherited) {
+                EditorState.updateModuleSetting(id, key, value === '' ? undefined : value);
+                this.render(); // show or hide the ↺ button
+            } else {
+                EditorState.updateModuleSetting(id, key, value);
+            }
+        });
     }
 
     #bindDynamicProps(properties, settings) {
@@ -183,6 +280,7 @@ class PropertiesPanel {
             const prop = properties[key];
             if (!prop) return;
 
+            const inherited = el.dataset.dinherit === '1';
             const eventType = (el.type === 'range') ? 'input' : 'change';
             el.addEventListener(eventType, () => {
                 let value;
@@ -193,6 +291,8 @@ class PropertiesPanel {
                 } else {
                     value = el.value;
                 }
+                // Clearing an inherited field goes back to the Settings default
+                if (inherited && !PropertiesPanel.#isSet(value)) value = undefined;
                 EditorState.updateModuleSetting(id, key, value);
 
                 // Update range display
@@ -201,9 +301,21 @@ class PropertiesPanel {
                     if (valSpan) valSpan.textContent = el.value;
                 }
 
-                // Re-render if showWhen dependencies changed
+                // Re-render if showWhen dependencies changed, or an inherited field just
+                // became an override (or went back to the default) so its ↺ shows
                 const hasDependents = Object.values(properties).some(p => p.showWhen?.field === key);
-                if (hasDependents) this.render();
+                const overrideChanged = inherited && (el.dataset.doverridden === '1') !== (value !== undefined);
+                if (hasDependents || (overrideChanged && el.type !== 'range')) this.render();
+            });
+        });
+
+        // ↺ buttons: drop the instance's override so it uses the Settings default again
+        this.#container.querySelectorAll('[data-dreset]').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                EditorState.updateModuleSetting(id, btn.dataset.dreset, undefined);
+                this.render();
             });
         });
 
@@ -238,17 +350,7 @@ class PropertiesPanel {
             try {
                 const devices = await navigator.mediaDevices.enumerateDevices();
                 const audioInputs = devices.filter(d => d.kind === 'audioinput');
-                select.innerHTML = '<option value="">(Select device)</option>';
-                audioInputs.forEach(d => {
-                    const opt = document.createElement('option');
-                    opt.value = d.label || d.deviceId;
-                    opt.textContent = d.label || `Device ${d.deviceId.slice(0, 8)}`;
-                    if ((d.label || d.deviceId) === (settings[key] || '')) opt.selected = true;
-                    select.appendChild(opt);
-                });
-                select.addEventListener('change', () => {
-                    EditorState.updateModuleSetting(id, key, select.value);
-                });
+                this.#fillDeviceSelect(select, id, key, settings, audioInputs, '(Select device)', 'Device');
             } catch (e) {
                 select.innerHTML = '<option value="">(No devices found)</option>';
             }
@@ -260,17 +362,7 @@ class PropertiesPanel {
             try {
                 const devices = await navigator.mediaDevices.enumerateDevices();
                 const cameras = devices.filter(d => d.kind === 'videoinput');
-                select.innerHTML = '<option value="">(Select camera)</option>';
-                cameras.forEach(d => {
-                    const opt = document.createElement('option');
-                    opt.value = d.label || d.deviceId;
-                    opt.textContent = d.label || `Camera ${d.deviceId.slice(0, 8)}`;
-                    if ((d.label || d.deviceId) === (settings[key] || '')) opt.selected = true;
-                    select.appendChild(opt);
-                });
-                select.addEventListener('change', () => {
-                    EditorState.updateModuleSetting(id, key, select.value);
-                });
+                this.#fillDeviceSelect(select, id, key, settings, cameras, '(Select camera)', 'Camera');
             } catch (e) {
                 select.innerHTML = '<option value="">(No cameras found)</option>';
             }

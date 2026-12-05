@@ -7,6 +7,8 @@ There are two kinds of settings:
 - **Global settings** live in `config.js` and are edited in **Settings** (⚙️). They apply to the whole overlay, or to every instance of a module (for example, all chat boxes share one style).
 - **Per-instance settings** belong to one module on one scene, such as a webcam's device or an image's source. They're edited in the **Properties** panel and saved inside that scene's entry in `Scenes`.
 
+When a module has both, the Settings value is the **default** and an instance can **override** it. In the Properties panel, overridden fields show a **↺** button that resets them to the Settings default; fields without ↺ follow Settings. Only overrides are saved in the instance's `settings`.
+
 A new install (and **Settings → Project → Reset to Blank**) starts from `config.example.js`: one empty `Default` scene with every built-in module enabled.
 
 ## Config Structure
@@ -85,11 +87,11 @@ See [[Modules]] for every module's per-instance settings.
 
 ## Audio Visualiser
 
-Shared settings for the audio visualiser, edited in **Settings → Audio Visualiser**. The overlay uses these for every visualiser; the matching fields in the Properties panel only change the editor preview.
+Default settings for every audio visualiser, edited in **Settings → Audio Visualiser**. Each visualiser can override `device`, `direction`, `mirrored`, `barWidth` and `barSpacing` in the Properties panel; overrides are saved in that instance's `settings`, and anything it doesn't override comes from here.
 
 ```javascript
 AudioVisualiser: {
-    device: "Stereo Mix",          // Audio input device name (Settings → Audio Visualiser → Audio Device)
+    device: "Stereo Mix",          // Default audio input device (Settings → Audio Visualiser → Audio Device)
     direction: "right-left",       // "left-right", "right-left", "top-down", "bottom-up"
     mirrored: true,                // Bars grow from center outward
     barWidth: 5,                   // Pixel width of each bar

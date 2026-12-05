@@ -207,7 +207,7 @@ Multiple instances per scene.
 
 Audio frequency visualisation bars
 
-Multiple instances per scene. Shared settings in **Settings → Audio Visualiser**. The overlay uses those shared settings; the fields below only change the editor preview.
+Multiple instances per scene. Shared settings in **Settings → Audio Visualiser**. Those are the defaults; each visualiser can override the fields below (↺ resets a field to the Settings default).
 
 | Setting | Key | Type | Default |
 |---------|-----|------|---------|

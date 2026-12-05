@@ -83,6 +83,9 @@ Select a module to see its properties in the right sidebar:
 ### Module Settings
 Modules with shared settings (chat, emotes, audio visualiser) also have a **⚙️ [Type] Settings** button in Properties. It opens that module's tab in Settings, where options apply to every instance of that module.
 
+### Defaults and Overrides
+When a field in Properties also exists in the module's Settings tab (for example the audio visualiser's device and bar options), Settings provides the **default**. A field using the default is shown in italics and follows Settings. Change it to **override** it for this instance only; a **↺** button appears next to the field, and pressing it goes back to the Settings default. Device dropdowns have a **Settings default** option that does the same.
+
 ## Layer Order
 
 The **Layers** panel (left sidebar) shows all modules in the current scene:
